@@ -24,7 +24,7 @@ Responses include `X-Request-ID`; request logs are structured JSON.
 
 ## Quality commands
 
-`make fmt`, `make fmt-check`, `make lint`, `make typecheck`, `make test`, `make test-integration`, `make build`, `make scan`, `make check`, and `make hooks` are available. Dependency scanning requires OSV-Scanner; it is not installed in the current environment yet. Do not bypass repository hooks.
+`make fmt`, `make fmt-check`, `make lint`, `make typecheck`, `make test`, `make test-integration`, `make build`, `make scan`, `make check`, and `make hooks` are available. `make scan` uses OSV-Scanner 2.8.0 and Gitleaks 8.30.1. Do not bypass repository hooks.
 
 ## Container
 
