@@ -17,6 +17,12 @@ public final class Main {
 
   public static void main(String[] args) throws IOException {
     Config config = Config.fromEnvironment();
+    HttpServer server = start(config);
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
+    LOG.info("booking service started");
+  }
+
+  static HttpServer start(Config config) throws IOException {
     HttpServer server = HttpServer.create(new InetSocketAddress(config.port()), 0);
     server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
     server.createContext("/health", exchange -> respond(exchange, 200, "{\"status\":\"ok\"}"));
@@ -26,8 +32,7 @@ public final class Main {
         exchange ->
             respond(exchange, 200, "# TYPE booking_service_up gauge\nbooking_service_up 1\n"));
     server.start();
-    Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
-    LOG.info("booking service started");
+    return server;
   }
 
   private static void respond(HttpExchange exchange, int status, String body) throws IOException {
@@ -37,7 +42,13 @@ public final class Main {
     }
     final String responseRequestId = requestId;
     exchange.getResponseHeaders().set("X-Request-ID", responseRequestId);
-    exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+    exchange
+        .getResponseHeaders()
+        .set(
+            "Content-Type",
+            exchange.getRequestURI().getPath().equals("/metrics")
+                ? "text/plain; version=0.0.4; charset=utf-8"
+                : "application/json; charset=utf-8");
     byte[] bytes = (body + "\n").getBytes(StandardCharsets.UTF_8);
     exchange.sendResponseHeaders(status, bytes.length);
     try (var output = exchange.getResponseBody()) {

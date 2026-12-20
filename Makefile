@@ -15,7 +15,7 @@ typecheck:
 test:
 	$(MVN) test
 test-integration:
-	$(MVN) -Pintegration verify
+	$(MVN) -Dtest=HttpEndpointsTest test
 build:
 	$(MVN) -DskipTests package
 scan:
