@@ -1,6 +1,6 @@
 # Booking Service
 
-Java 21 scaffold for Project Symphony booking and inventory. It currently exposes process health, readiness, metrics and validated port configuration. Booking workflows, inventory, database access and events are not implemented.
+Java 21 booking service with process health, readiness, metrics, in-memory booking state, listing availability, and create/read/cancel HTTP flows. Booking data is lost on restart. PostgreSQL schemas, transactions, and durable inventory reservations are Phase 4 work.
 
 ## Requirements
 
@@ -19,6 +19,10 @@ Set `HTTP_PORT` to choose the listening port; it defaults to `8080` and must be 
 - `GET /health`: process health.
 - `GET /ready`: process-only readiness. Database checks are deferred to Phase 4.
 - `GET /metrics`: Prometheus text exposition.
+- `GET /v1/listings/{listingId}/availability`: Phase 3 in-memory availability response.
+- `POST /v1/bookings`: JSON `{ "listingId", "userId" }`; creates a confirmed booking.
+- `GET /v1/bookings/{bookingId}`: reads the in-memory booking.
+- `POST /v1/bookings/{bookingId}/cancel`: transitions the booking to cancelled.
 
 Responses include `X-Request-ID`; request logs are structured JSON.
 

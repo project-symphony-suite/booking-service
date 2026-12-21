@@ -14,6 +14,38 @@ import org.junit.jupiter.api.Test;
 
 final class HttpEndpointsTest {
   @Test
+  void bookingCanBeCreatedReadAndCancelledInMemory() throws Exception {
+    int port = availablePort();
+    HttpServer server = Main.start(new Config(port));
+    try (HttpClient client = HttpClient.newHttpClient()) {
+      HttpRequest create =
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/bookings"))
+              .header("Content-Type", "application/json")
+              .POST(
+                  HttpRequest.BodyPublishers.ofString(
+                      "{\"listingId\":\"listing-1\",\"userId\":\"user-1\"}"))
+              .build();
+      HttpResponse<String> created = client.send(create, HttpResponse.BodyHandlers.ofString());
+      assertEquals(201, created.statusCode());
+      java.util.regex.Matcher idMatcher =
+          java.util.regex.Pattern.compile("\\\"id\\\":\\\"([^\\\"]+)\\\"").matcher(created.body());
+      assertTrue(idMatcher.find());
+      String id = idMatcher.group(1);
+      assertEquals(200, get(client, port, "/v1/bookings/" + id).statusCode());
+      HttpRequest cancel =
+          HttpRequest.newBuilder(
+                  URI.create("http://127.0.0.1:" + port + "/v1/bookings/" + id + "/cancel"))
+              .POST(HttpRequest.BodyPublishers.noBody())
+              .build();
+      HttpResponse<String> cancelled = client.send(cancel, HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, cancelled.statusCode());
+      assertTrue(cancelled.body().contains("cancelled"));
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
   void healthAndReadinessIncludeRequestIdsAndMetricsAreExposed() throws Exception {
     int port = availablePort();
     try (HttpClient client = HttpClient.newHttpClient()) {

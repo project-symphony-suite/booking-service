@@ -3,15 +3,36 @@ package com.projectsymphony.booking;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.logging.Logger;
 
 public final class Main {
   private static final Logger LOG = Logger.getLogger(Main.class.getName());
+  private static final ConcurrentHashMap<String, Booking> BOOKINGS = new ConcurrentHashMap<>();
+
+  private record Booking(String id, String listingId, String userId, String status) {
+    Booking withStatus(String next) {
+      return new Booking(id, listingId, userId, next);
+    }
+
+    String json() {
+      return "{\"id\":\""
+          + id
+          + "\",\"listingId\":\""
+          + listingId
+          + "\",\"userId\":\""
+          + userId
+          + "\",\"status\":\""
+          + status
+          + "\"}";
+    }
+  }
 
   private Main() {}
 
@@ -31,8 +52,78 @@ public final class Main {
         "/metrics",
         exchange ->
             respond(exchange, 200, "# TYPE booking_service_up gauge\nbooking_service_up 1\n"));
+    server.createContext(
+        "/v1/bookings",
+        exchange -> {
+          String path = exchange.getRequestURI().getPath();
+          if (path.equals("/v1/bookings") && exchange.getRequestMethod().equals("POST")) {
+            String body =
+                new String(readBounded(exchange.getRequestBody()), StandardCharsets.UTF_8);
+            String listingId = jsonString(body, "listingId"), userId = jsonString(body, "userId");
+            if (listingId == null
+                || listingId.isBlank()
+                || listingId.length() > 100
+                || userId == null
+                || userId.isBlank()
+                || userId.length() > 100) {
+              respond(exchange, 400, "{\"error\":\"invalid_booking\"}");
+              return;
+            }
+            Booking booking =
+                new Booking(UUID.randomUUID().toString(), listingId, userId, "confirmed");
+            BOOKINGS.put(booking.id(), booking);
+            respond(exchange, 201, booking.json());
+            return;
+          }
+          if (!path.equals("/v1/bookings")) {
+            String tail = path.substring("/v1/bookings/".length());
+            boolean cancel = tail.endsWith("/cancel");
+            String id = cancel ? tail.substring(0, tail.length() - 7) : tail;
+            Booking booking = BOOKINGS.get(id);
+            if (booking == null) {
+              respond(exchange, 404, "{\"error\":\"booking_not_found\"}");
+              return;
+            }
+            if (cancel && exchange.getRequestMethod().equals("POST")) {
+              Booking updated = booking.withStatus("cancelled");
+              BOOKINGS.put(id, updated);
+              respond(exchange, 200, updated.json());
+              return;
+            }
+            if (!cancel && exchange.getRequestMethod().equals("GET")) {
+              respond(exchange, 200, booking.json());
+              return;
+            }
+          }
+          respond(exchange, 405, "{\"error\":\"method_not_allowed\"}");
+        });
+    server.createContext(
+        "/v1/listings/",
+        exchange -> {
+          String path = exchange.getRequestURI().getPath();
+          if (exchange.getRequestMethod().equals("GET") && path.endsWith("/availability")) {
+            respond(exchange, 200, "{\"available\":true}");
+            return;
+          }
+          respond(exchange, 404, "{\"error\":\"listing_not_found\"}");
+        });
     server.start();
     return server;
+  }
+
+  private static byte[] readBounded(InputStream input) throws IOException {
+    byte[] bytes = input.readNBytes(8193);
+    if (bytes.length > 8192) {
+      throw new IOException("request body too large");
+    }
+    return bytes;
+  }
+
+  private static String jsonString(String body, String key) {
+    var matcher =
+        java.util.regex.Pattern.compile("\\\"" + key + "\\\"\\s*:\\s*\\\"([^\\\"\\\\]*)\\\"")
+            .matcher(body);
+    return matcher.find() ? matcher.group(1) : null;
   }
 
   private static void respond(HttpExchange exchange, int status, String body) throws IOException {
