@@ -1,10 +1,10 @@
 # Booking Service
 
-Java 21 booking service with process health, readiness, metrics, in-memory booking state, listing availability, and create/read/cancel HTTP flows. Booking data is lost on restart. PostgreSQL schemas, transactions, and durable inventory reservations are Phase 4 work.
+Java 21 booking service with process health, readiness, metrics, in-memory booking state, listing availability, and create/read/cancel HTTP flows. The Phase 4 Booking schema migration and migration commands are present; runtime persistence and durable inventory reservations remain to be implemented.
 
 ## Requirements
 
-Java 21, Maven 3.10.3, Docker and Gitleaks 8.30.1. `.tool-versions` records the JDK and Maven versions.
+Java 21, Maven 3.10.3, dbmate 2.39.0, Docker and Gitleaks 8.30.1. `.tool-versions` records the JDK and Maven versions.
 
 ## Run
 
@@ -13,6 +13,8 @@ make run
 ```
 
 Set `HTTP_PORT` to choose the listening port; it defaults to `8080` and must be between 1 and 65535.
+
+After starting the platform PostgreSQL profile, apply or inspect the owned schema with `make migrate` or `make migrate-status`. `BOOKING_DATABASE_URL` can override the local-only default. See the platform [migration standard](https://github.com/project-symphony-suite/project-symphony/blob/main/docs/DATABASE_MIGRATIONS.md); the service migration command does not create its database.
 
 ## Endpoints
 
