@@ -6,7 +6,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -38,16 +41,41 @@ public final class Main {
 
   public static void main(String[] args) throws IOException {
     Config config = Config.fromEnvironment();
-    HttpServer server = start(config);
-    Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
+    String databaseUrl = System.getenv("BOOKING_DATABASE_URL");
+    PostgresBookingRepository repository =
+        databaseUrl == null || databaseUrl.isBlank()
+            ? null
+            : new PostgresBookingRepository(databaseUrl, System.getenv("REDIS_URL"));
+    HttpServer server = start(config, repository);
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  server.stop(1);
+                  if (repository != null) {
+                    repository.close();
+                  }
+                }));
     LOG.info("booking service started");
   }
 
   static HttpServer start(Config config) throws IOException {
+    return start(config, null);
+  }
+
+  static HttpServer start(Config config, PostgresBookingRepository repository) throws IOException {
     HttpServer server = HttpServer.create(new InetSocketAddress(config.port()), 0);
     server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
     server.createContext("/health", exchange -> respond(exchange, 200, "{\"status\":\"ok\"}"));
-    server.createContext("/ready", exchange -> respond(exchange, 200, "{\"status\":\"ready\"}"));
+    server.createContext(
+        "/ready",
+        exchange -> {
+          boolean ready = repository == null || repository.ready();
+          respond(
+              exchange,
+              ready ? 200 : 503,
+              ready ? "{\"status\":\"ready\"}" : "{\"status\":\"unavailable\"}");
+        });
     server.createContext(
         "/metrics",
         exchange ->
@@ -69,6 +97,32 @@ public final class Main {
               respond(exchange, 400, "{\"error\":\"invalid_booking\"}");
               return;
             }
+            if (repository != null) {
+              try {
+                String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+                String checkIn = jsonString(body, "checkIn");
+                String checkOut = jsonString(body, "checkOut");
+                if (checkIn == null || checkOut == null) {
+                  respond(exchange, 400, "{\"error\":\"invalid_booking\"}");
+                  return;
+                }
+                var result =
+                    repository.create(
+                        key,
+                        UUID.fromString(listingId),
+                        UUID.fromString(userId),
+                        LocalDate.parse(checkIn),
+                        LocalDate.parse(checkOut));
+                respond(exchange, result.status(), result.body());
+              } catch (PostgresIdempotencyStore.Conflict exception) {
+                respond(exchange, 409, "{\"error\":\"idempotency_conflict\"}");
+              } catch (IllegalArgumentException | DateTimeException exception) {
+                respond(exchange, 400, "{\"error\":\"invalid_booking\"}");
+              } catch (SQLException exception) {
+                respond(exchange, 503, "{\"error\":\"booking_store_unavailable\"}");
+              }
+              return;
+            }
             Booking booking =
                 new Booking(UUID.randomUUID().toString(), listingId, userId, "confirmed");
             BOOKINGS.put(booking.id(), booking);
@@ -79,6 +133,23 @@ public final class Main {
             String tail = path.substring("/v1/bookings/".length());
             boolean cancel = tail.endsWith("/cancel");
             String id = cancel ? tail.substring(0, tail.length() - 7) : tail;
+            if (repository != null) {
+              try {
+                UUID bookingId = UUID.fromString(id);
+                if ((cancel && exchange.getRequestMethod().equals("POST"))
+                    || (!cancel && exchange.getRequestMethod().equals("GET"))) {
+                  var result = cancel ? repository.cancel(bookingId) : repository.find(bookingId);
+                  respond(exchange, result.status(), result.body());
+                } else {
+                  respond(exchange, 405, "{\"error\":\"method_not_allowed\"}");
+                }
+              } catch (IllegalArgumentException exception) {
+                respond(exchange, 404, "{\"error\":\"booking_not_found\"}");
+              } catch (SQLException exception) {
+                respond(exchange, 503, "{\"error\":\"booking_store_unavailable\"}");
+              }
+              return;
+            }
             Booking booking = BOOKINGS.get(id);
             if (booking == null) {
               respond(exchange, 404, "{\"error\":\"booking_not_found\"}");

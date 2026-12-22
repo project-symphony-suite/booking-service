@@ -15,7 +15,7 @@ typecheck:
 test:
 	$(MVN) test
 test-integration:
-	$(MVN) -Dtest=HttpEndpointsTest test
+	BOOKING_DATABASE_URL="$(BOOKING_DATABASE_URL)" REDIS_URL="$${REDIS_URL:-redis://127.0.0.1:6379}" $(MVN) -Dtest=IdempotencyStoreIT,BookingPersistenceIT test
 build:
 	$(MVN) -DskipTests package
 scan:
