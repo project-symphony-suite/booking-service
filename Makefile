@@ -1,8 +1,13 @@
-MVN := /Users/chandrabhan/Documents/Codex/.tools/apache-maven-3.10.3/bin/mvn
-OSV := /Users/chandrabhan/Documents/Codex/.tools/osv-scanner
+TOOLS ?= ../../.tools
+MVN ?= $(or $(wildcard $(TOOLS)/apache-maven-3.10.3/bin/mvn),mvn)
+OSV ?= $(or $(wildcard $(TOOLS)/osv-scanner),osv-scanner)
+ifneq ($(wildcard /opt/homebrew/opt/openjdk@21),)
 JAVA_HOME ?= /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+endif
+ifdef JAVA_HOME
 export JAVA_HOME
 PATH := $(JAVA_HOME)/bin:$(PATH)
+endif
 .PHONY: fmt fmt-check lint typecheck test test-integration build scan check hooks run
 fmt:
 	$(MVN) spotless:apply
@@ -15,7 +20,7 @@ typecheck:
 test:
 	$(MVN) test
 test-integration:
-	BOOKING_DATABASE_URL="$(BOOKING_DATABASE_URL)" REDIS_URL="$${REDIS_URL:-redis://127.0.0.1:6379}" $(MVN) -Dtest=IdempotencyStoreIT,BookingPersistenceIT test
+	BOOKING_DATABASE_URL="$(BOOKING_DATABASE_URL)" REDIS_URL="$${REDIS_URL:-redis://127.0.0.1:6379}" $(MVN) '-Dtest=*IT' test
 build:
 	$(MVN) -DskipTests package
 scan:
@@ -37,3 +42,10 @@ migrate-status: ## Show Booking migration status
 migrate-new: ## Create a migration (usage: make migrate-new name=add_example)
 	@test -n "$(name)" || { echo 'usage: make migrate-new name=add_example'; exit 2; }
 	$(DBMATE) --migrations-dir db/migrations new $(name)
+
+.PHONY: scan-image
+scan-image:
+	docker build -t booking-service:quality .
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -f "$$tmp/image.tar"; rmdir "$$tmp"' EXIT; \
+	  docker save -o "$$tmp/image.tar" booking-service:quality; \
+	  docker run --rm -v "$$tmp:/scan:ro" aquasec/trivy:0.69.3 image --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1

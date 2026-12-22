@@ -41,3 +41,16 @@ Apply migrations before `make test-integration`; it uses local PostgreSQL and Re
 docker build -t booking-service:local .
 docker run --rm -p 8080:8080 booking-service:local
 ```
+
+## Required quality
+
+Pull requests and merge groups run on fresh PostgreSQL 17.2 and Redis 7.4.2 containers. To reproduce locally, use the Java and Maven versions in `.tool-versions`, install dbmate 2.39.0, OSV-Scanner 2.8.0 and Gitleaks 8.30.1 from their upstream releases on PATH, and start Docker. Point the service database and Redis URLs at disposable local instances before running these commands.
+
+```sh
+make migrate migrate-status
+make check test-integration
+gitleaks git --redact --no-banner .
+make scan-image
+```
+
+The image scan uses Trivy 0.69.3 in Docker and fails on high or critical vulnerabilities. If migrations or integration checks cannot connect, verify the service database already exists and both stores are healthy. Override `MVN`, `OSV` or `DBMATE` for custom executable locations.
