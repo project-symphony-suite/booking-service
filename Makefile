@@ -45,7 +45,7 @@ migrate-new: ## Create a migration (usage: make migrate-new name=add_example)
 
 .PHONY: scan-image
 scan-image:
-	docker build -t booking-service:quality .
+	docker build $(BUILD_SETTINGS) -t booking-service:quality .
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -f "$$tmp/image.tar"; rmdir "$$tmp"' EXIT; \
 	  docker save -o "$$tmp/image.tar" booking-service:quality; \
-	  docker run --rm -v "$$tmp:/scan:ro" -v symphony-java-trivy:/root/.cache/trivy aquasec/trivy:0.69.3 image --timeout 20m --no-progress --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+	  docker run --rm -v "$$tmp:/scan:ro" -v project-symphony-pr-trivy:/root/.cache/trivy aquasec/trivy:0.69.3 image --timeout 20m --no-progress --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1

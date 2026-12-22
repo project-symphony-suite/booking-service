@@ -42,7 +42,20 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
-          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.3/apache-maven-3.10.3-bin.tar.gz -o maven.tar.gz
+          artifact=org/apache/maven/apache-maven/3.10.3/apache-maven-3.10.3-bin.tar.gz
+          mirror=https://maven-central.storage-download.googleapis.com/maven2
+          if ! curl -fsSL --retry 2 "$mirror/$artifact" -o maven.tar.gz; then
+            curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$artifact" -o maven.tar.gz
+          fi
+          mkdir -p "$HOME/.m2"
+          cat > "$HOME/.m2/settings.xml" <<SETTINGS
+          <settings><mirrors><mirror>
+            <id>google-central</id>
+            <mirrorOf>central</mirrorOf>
+            <url>$mirror</url>
+          </mirror></mirrors></settings>
+          SETTINGS
+          echo "BUILD_SETTINGS=--secret id=maven_settings,src=$HOME/.m2/settings.xml" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/apache-maven-3.10.3/bin" >> "$GITHUB_PATH"
           curl -fsSL --retry 3 https://github.com/amacneil/dbmate/releases/download/v2.39.0/dbmate-linux-amd64 -o tools/dbmate
           curl -fsSL --retry 3 https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 -o tools/osv-scanner

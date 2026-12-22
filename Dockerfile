@@ -3,7 +3,7 @@ WORKDIR /workspace
 COPY pom.xml .
 COPY config ./config
 COPY src ./src
-RUN mvn -q -DskipTests package
+RUN --mount=type=secret,id=maven_settings,target=/root/.m2/settings.xml mvn -q -DskipTests package
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app
