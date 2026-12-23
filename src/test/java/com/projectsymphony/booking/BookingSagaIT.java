@@ -17,6 +17,7 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,7 +64,7 @@ final class BookingSagaIT {
     }
   }
 
-  private String execute(String sql, Object... args) throws Exception {
+  private @Nullable String execute(String sql, Object... args) throws Exception {
     try (var c = store.dataSource().getConnection();
         var q = c.prepareStatement(sql)) {
       for (int i = 0; i < args.length; i++) {
@@ -245,5 +246,30 @@ final class BookingSagaIT {
         admin.deleteTopics(topics).all().get(20, TimeUnit.SECONDS);
       }
     }
+  }
+
+  @Test
+  void invalidDateAndMismatchedPaymentCannotChangeState() throws Exception {
+    for (int days : new int[] {0, 366}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.create(key, unit, user, first, first.plusDays(days)));
+    }
+    var valid = pending(true);
+    UUID id = valid.bookingId(), payment = valid.paymentId();
+    store.apply(
+        new PaymentOutcome(UUID.randomUUID(), UUID.randomUUID(), payment, user, 1000, "USD", true));
+    for (var invalid :
+        java.util.List.of(
+            new PaymentOutcome(UUID.randomUUID(), id, UUID.randomUUID(), user, 1000, "USD", true),
+            new PaymentOutcome(
+                UUID.randomUUID(), id, payment, UUID.randomUUID(), 1000, "USD", true),
+            new PaymentOutcome(UUID.randomUUID(), id, payment, user, 1001, "USD", true),
+            new PaymentOutcome(UUID.randomUUID(), id, payment, user, 1000, "INR", true))) {
+      assertThrows(IllegalArgumentException.class, () -> store.apply(invalid));
+    }
+    assertTrue(store.find(id).body().contains("pending_payment"));
+    assertEquals(200, store.cancel(id).status());
+    assertEquals(200, store.cancel(id).status());
   }
 }

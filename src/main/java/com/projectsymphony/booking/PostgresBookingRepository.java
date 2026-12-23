@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** PostgreSQL booking store. Triggers apply inventory transitions and enqueue domain facts. */
 final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
@@ -14,11 +15,11 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
 
   private final int holdSeconds;
 
-  PostgresBookingRepository(String databaseUrl, String redisUrl) {
+  PostgresBookingRepository(String databaseUrl, @Nullable String redisUrl) {
     this(databaseUrl, redisUrl, 900);
   }
 
-  PostgresBookingRepository(String databaseUrl, String redisUrl, int holdSeconds) {
+  PostgresBookingRepository(String databaseUrl, @Nullable String redisUrl, int holdSeconds) {
     if (holdSeconds < 1 || holdSeconds > 86400) {
       throw new IllegalArgumentException("BOOKING_HOLD_SECONDS must be 1 to 86400");
     }

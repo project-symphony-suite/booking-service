@@ -20,7 +20,10 @@ final class PaymentEnvelope {
     require(value != null && value.length() <= 65536);
     try {
       JsonObject event = JSON.fromJson(value, JsonObject.class);
-      require(event != null && integer(event, "event_version") == 1);
+      if (event == null) {
+        throw new IllegalArgumentException("missing event");
+      }
+      require(integer(event, "event_version") == 1);
       require(
           "payment-service".equals(text(event, "producer"))
               && "payment".equals(text(event, "aggregate_type")));
@@ -63,7 +66,10 @@ final class PaymentEnvelope {
 
   private static String text(JsonObject obj, String name) {
     var field = obj.get(name);
-    require(field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isString());
+    if (field == null) {
+      throw new IllegalArgumentException("missing field");
+    }
+    require(field.isJsonPrimitive() && field.getAsJsonPrimitive().isString());
     return field.getAsString();
   }
 
@@ -76,7 +82,10 @@ final class PaymentEnvelope {
 
   private static long integer(JsonObject obj, String name) {
     var field = obj.get(name);
-    require(field != null && field.isJsonPrimitive() && field.getAsJsonPrimitive().isNumber());
+    if (field == null) {
+      throw new IllegalArgumentException("missing field");
+    }
+    require(field.isJsonPrimitive() && field.getAsJsonPrimitive().isNumber());
     require(field.getAsString().matches("[0-9]{1,16}"));
     return Long.parseLong(field.getAsString());
   }

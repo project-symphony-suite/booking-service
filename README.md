@@ -81,3 +81,18 @@ In PostgreSQL mode, creation locks each available night in date order and checks
 - Apply `make migrate` before deploying the new writer. The migration adds nullable saga fields and a partial expiry index. Earlier bookings have no automatic charge or expiry and keep the previous event format. Upgrade downstream consumers before enabling this producer. Drain writers before a rollback and roll the schema forward whenever saga data exists.
 
 Run `make check test-integration` against disposable local dependencies to exercise two concurrent clients, idempotent replay, deadlines, broker redelivery, DLQ handling and cancellation. Examine `inventory_reservations`, `bookings` and `booking_outbox` by booking ID to trace the local transaction. The state becomes visible to another service only after publication and consumption.
+
+## Runtime safety checks
+
+
+The required GitHub pull request job runs `make check test-integration` on Java 21.
+The clean compiler pass enables Error Prone and NullAway for service and test code.
+Mark optional references with JSpecify `@Nullable` and handle them before use.
+SpotBugs and PMD check production code alongside Checkstyle and Spotless.
+
+The integration target runs unit and integration tests together against the migrated
+database, Redis and Kafka. JaCoCo requires at least 80% line and 75% branch coverage
+across the service. Open `target/site/jacoco/index.html` to inspect missed branches.
+The tests include malformed HTTP and event data, database outages and concurrent
+idempotency requests. These checks reduce risk. New runtime failures still need a
+regression test for the specific inputs and timing involved.
