@@ -49,7 +49,8 @@ final class PaymentEnvelope {
       require(kind.equals("payment.authorized") || kind.equals("payment.failed"));
       long amount = integer(payload, "amount_minor");
       String currency = text(payload, "currency");
-      require(amount > 0 && amount <= 9007199254740991L && currency.matches("[A-Z]{3}"));
+      require(
+          amount > 0 && amount <= 9007199254740991L && BookingCurrencies.CODES.contains(currency));
       return Optional.of(
           new PaymentOutcome(
               id,

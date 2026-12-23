@@ -45,6 +45,18 @@ final class PostgresIdempotencyStore implements AutoCloseable {
       throw new IllegalArgumentException("cache TTL must be positive");
     }
     this.cacheTtlSeconds = cacheTtlSeconds;
+    HikariConfig config = databaseConfig(databaseUrl);
+    pool = new HikariDataSource(config);
+    try {
+      cache =
+          redisUrl == null || redisUrl.isBlank() ? null : RedisClient.create(URI.create(redisUrl));
+    } catch (RuntimeException failure) {
+      pool.close();
+      throw failure;
+    }
+  }
+
+  static HikariConfig databaseConfig(String databaseUrl) {
     URI uri = URI.create(databaseUrl);
     if (!"postgres".equals(uri.getScheme()) && !"postgresql".equals(uri.getScheme())) {
       throw new IllegalArgumentException("database URL must use postgres or postgresql");
@@ -68,19 +80,12 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     config.setMaximumPoolSize(5);
     config.setConnectionTimeout(2000);
     config.setPoolName("booking-idempotency");
-    pool = new HikariDataSource(config);
-    try {
-      cache =
-          redisUrl == null || redisUrl.isBlank() ? null : RedisClient.create(URI.create(redisUrl));
-    } catch (RuntimeException failure) {
-      pool.close();
-      throw failure;
-    }
+    return config;
   }
 
   private final int cacheTtlSeconds;
 
-  Result execute(String key, String request, Work work) throws SQLException {
+  Result execute(@Nullable String key, String request, Work work) throws SQLException {
     if (key == null || key.isBlank() || key.length() > 200) {
       throw new IllegalArgumentException("idempotency key must contain 1 to 200 characters");
     }
@@ -91,7 +96,7 @@ final class PostgresIdempotencyStore implements AutoCloseable {
       return cached;
     }
 
-    Result result;
+    @Nullable Result result = null;
     try (Connection connection = pool.getConnection()) {
       connection.setAutoCommit(false);
       try {
@@ -111,21 +116,20 @@ final class PostgresIdempotencyStore implements AutoCloseable {
                 throw new Conflict();
               }
               result = new Result(rows.getInt(2), rows.getString(3));
-              connection.commit();
-              writeCache(cacheKey, fingerprint, result);
-              return result;
             }
           }
         }
-        result = work.execute(connection);
-        try (PreparedStatement insert =
-            connection.prepareStatement(
-                "INSERT INTO idempotency_records (idempotency_key, request_hash, response_status, response_body) VALUES (?, ?, ?, ?)")) {
-          insert.setString(1, key);
-          insert.setString(2, fingerprint);
-          insert.setInt(3, result.status());
-          insert.setString(4, result.body());
-          insert.executeUpdate();
+        if (result == null) {
+          result = work.execute(connection);
+          try (PreparedStatement insert =
+              connection.prepareStatement(
+                  "INSERT INTO idempotency_records (idempotency_key, request_hash, response_status, response_body) VALUES (?, ?, ?, ?)")) {
+            insert.setString(1, key);
+            insert.setString(2, fingerprint);
+            insert.setInt(3, result.status());
+            insert.setString(4, result.body());
+            insert.executeUpdate();
+          }
         }
         connection.commit();
       } catch (SQLException | RuntimeException exception) {

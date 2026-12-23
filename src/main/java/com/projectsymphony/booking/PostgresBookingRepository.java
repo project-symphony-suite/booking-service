@@ -39,34 +39,9 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
         key,
         request,
         connection -> {
-          long total;
-          String currency;
-          try (PreparedStatement slots =
-              connection.prepareStatement(
-                  """
-          WITH nights AS (SELECT s.price_minor, s.currency
-          FROM availability_slots s
-          JOIN property_units u ON u.id = s.property_unit_id
-          JOIN properties p ON p.id = u.property_id
-          WHERE s.property_unit_id = ? AND s.available_on >= ? AND s.available_on < ?
-            AND s.remaining_units > 0 AND u.status = 'ACTIVE' AND p.status = 'ACTIVE'
-          ORDER BY s.available_on FOR UPDATE OF s)
-          SELECT count(*), sum(price_minor), min(currency), max(currency) FROM nights
-          HAVING sum(price_minor) BETWEEN 1 AND 9007199254740991 AND min(currency) ~ '^[A-Z]{3}$'
-          """)) {
-            slots.setObject(1, unitId);
-            slots.setObject(2, checkIn);
-            slots.setObject(3, checkOut);
-            try (ResultSet rows = slots.executeQuery()) {
-              if (!rows.next()
-                  || rows.getLong(1) != days
-                  || !java.util.Objects.equals(rows.getString(3), rows.getString(4))) {
-                return new PostgresIdempotencyStore.Result(
-                    409, "{\"error\":\"listing_unavailable\"}");
-              }
-              total = rows.getLong(2);
-              currency = rows.getString(3).trim();
-            }
+          Price price = lockPrice(connection, unitId, checkIn, checkOut, days);
+          if (price == null) {
+            return new PostgresIdempotencyStore.Result(409, "{\"error\":\"listing_unavailable\"}");
           }
           try (PreparedStatement insert =
               connection.prepareStatement(
@@ -80,8 +55,8 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
             insert.setObject(2, unitId);
             insert.setObject(3, checkIn);
             insert.setObject(4, checkOut);
-            insert.setLong(5, total);
-            insert.setString(6, currency);
+            insert.setLong(5, price.total());
+            insert.setString(6, price.currency());
             insert.setString(7, key);
             insert.setInt(8, holdSeconds);
             try (ResultSet rows = insert.executeQuery()) {
@@ -92,6 +67,37 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
             }
           }
         });
+  }
+
+  private record Price(long total, String currency) {}
+
+  private static @Nullable Price lockPrice(
+      Connection connection, UUID unitId, LocalDate checkIn, LocalDate checkOut, long days)
+      throws SQLException {
+    try (PreparedStatement slots =
+        connection.prepareStatement(
+            """
+          WITH nights AS (SELECT s.price_minor, s.currency
+          FROM availability_slots s
+          JOIN property_units u ON u.id = s.property_unit_id
+          JOIN properties p ON p.id = u.property_id
+          WHERE s.property_unit_id = ? AND s.available_on >= ? AND s.available_on < ?
+            AND s.remaining_units > 0 AND u.status = 'ACTIVE' AND p.status = 'ACTIVE'
+          ORDER BY s.available_on FOR UPDATE OF s)
+          SELECT count(*), sum(price_minor), min(currency), max(currency) FROM nights
+          HAVING sum(price_minor) BETWEEN 1 AND 9007199254740991
+          """)) {
+      slots.setObject(1, unitId);
+      slots.setObject(2, checkIn);
+      slots.setObject(3, checkOut);
+      try (ResultSet rows = slots.executeQuery()) {
+        return rows.next()
+                && rows.getLong(1) == days
+                && java.util.Objects.equals(rows.getString(3), rows.getString(4))
+            ? new Price(rows.getLong(2), rows.getString(3).trim())
+            : null;
+      }
+    }
   }
 
   PostgresIdempotencyStore.Result find(UUID id) throws SQLException {
@@ -114,6 +120,16 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
   }
 
   PostgresIdempotencyStore.Result cancel(UUID id) throws SQLException {
+    var cancelled = tryCancel(id);
+    if (cancelled != null) {
+      return cancelled;
+    }
+    return find(id).status() == 404
+        ? new PostgresIdempotencyStore.Result(404, "{\"error\":\"booking_not_found\"}")
+        : new PostgresIdempotencyStore.Result(409, "{\"error\":\"booking_not_transitionable\"}");
+  }
+
+  private PostgresIdempotencyStore.@Nullable Result tryCancel(UUID id) throws SQLException {
     try (Connection connection = operations.dataSource().getConnection();
         PreparedStatement update =
             connection.prepareStatement(
@@ -125,16 +141,13 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
             """)) {
       update.setObject(1, id);
       try (ResultSet rows = update.executeQuery()) {
-        if (rows.next()) {
-          return new PostgresIdempotencyStore.Result(
-              200,
-              json(rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4)));
-        }
+        return rows.next()
+            ? new PostgresIdempotencyStore.Result(
+                200,
+                json(rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4)))
+            : null;
       }
     }
-    return find(id).status() == 404
-        ? new PostgresIdempotencyStore.Result(404, "{\"error\":\"booking_not_found\"}")
-        : new PostgresIdempotencyStore.Result(409, "{\"error\":\"booking_not_transitionable\"}");
   }
 
   @Override
@@ -150,36 +163,40 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
           """)) {
         lock.setObject(1, outcome.bookingId());
         try (var rows = lock.executeQuery()) {
-          if (!rows.next() || rows.getObject(1) == null) {
-            // Standalone and legacy payments have no saga.
-            connection.commit();
-            return;
-          }
-          if (!outcome.paymentId().equals(rows.getObject(1))
-              || !outcome.customerId().equals(rows.getObject(2))
-              || outcome.amount() != rows.getLong(3)
-              || !outcome.currency().equals(rows.getString(4))) {
-            throw new IllegalArgumentException("mismatched payment");
-          }
-          if ("PENDING_PAYMENT".equals(rows.getString(5))) {
-            try (var update =
-                connection.prepareStatement(
-                    """
-                UPDATE bookings SET status=CASE WHEN expires_at<=clock_timestamp()
-                  THEN 'EXPIRED' ELSE ? END, updated_at=clock_timestamp(), payment_event_id=?
-                WHERE id=? AND status='PENDING_PAYMENT'
-                """)) {
-              update.setString(1, outcome.authorized() ? "CONFIRMED" : "CANCELLED");
-              update.setObject(2, outcome.eventId());
-              update.setObject(3, outcome.bookingId());
-              update.executeUpdate();
-            }
-          }
+          applyLocked(connection, rows, outcome);
         }
         connection.commit();
       } catch (SQLException | RuntimeException failure) {
         connection.rollback();
         throw failure;
+      }
+    }
+  }
+
+  private static void applyLocked(Connection connection, ResultSet rows, PaymentOutcome outcome)
+      throws SQLException {
+    if (!rows.next() || rows.getObject(1) == null) {
+      // Standalone and legacy payments have no saga.
+      return;
+    }
+    if (!outcome.paymentId().equals(rows.getObject(1))
+        || !outcome.customerId().equals(rows.getObject(2))
+        || outcome.amount() != rows.getLong(3)
+        || !outcome.currency().equals(rows.getString(4))) {
+      throw new IllegalArgumentException("mismatched payment");
+    }
+    if ("PENDING_PAYMENT".equals(rows.getString(5))) {
+      try (var update =
+          connection.prepareStatement(
+              """
+                UPDATE bookings SET status=CASE WHEN expires_at<=clock_timestamp()
+                  THEN 'EXPIRED' ELSE ? END, updated_at=clock_timestamp(), payment_event_id=?
+                WHERE id=? AND status='PENDING_PAYMENT'
+                """)) {
+        update.setString(1, outcome.authorized() ? "CONFIRMED" : "CANCELLED");
+        update.setObject(2, outcome.eventId());
+        update.setObject(3, outcome.bookingId());
+        update.executeUpdate();
       }
     }
   }

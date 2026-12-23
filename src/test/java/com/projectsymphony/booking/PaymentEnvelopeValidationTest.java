@@ -13,7 +13,7 @@ final class PaymentEnvelopeValidationTest {
   private static final UUID ID = UUID.randomUUID();
   private static final String KEY = ID.toString();
 
-  private static JsonObject event() {
+  static JsonObject event() {
     return JsonParser.parseString(
             """
         {"event_id":"%s","event_type":"payment.authorized","event_version":1,
@@ -72,5 +72,59 @@ final class PaymentEnvelopeValidationTest {
     var mismatch = event();
     mismatch.getAsJsonObject("payload").addProperty("payment_id", UUID.randomUUID().toString());
     reject(mismatch.toString());
+  }
+
+  @Test
+  void validatesCurrencyAndAggregateIdentity() {
+    var json = event();
+    for (String code : List.of("ZZZ", "XXX", "XTS", "BGN", "123", "usd")) {
+      json.getAsJsonObject("payload").addProperty("currency", code);
+      reject(json.toString());
+    }
+    json.getAsJsonObject("payload").addProperty("currency", "JPY");
+    assertTrue(PaymentEnvelope.decode(KEY, json.toString()).isPresent());
+    json.addProperty("aggregate_id", UUID.randomUUID().toString());
+    reject(json.toString());
+  }
+
+  @Test
+  void transientAndPermanentPaymentFailuresHaveDifferentDeliverySemantics() throws Exception {
+    var payload = event();
+    var record =
+        new org.apache.kafka.clients.consumer.ConsumerRecord<>(
+            "payments", 1, 7L, KEY, payload.toString());
+    var attempts = new java.util.concurrent.atomic.AtomicInteger();
+    var dead = new java.util.ArrayList<String>();
+    EventPublisher publisher = (key, body) -> dead.add(key);
+    assertThrows(
+        java.sql.SQLException.class,
+        () ->
+            PaymentConsumer.deliver(
+                record,
+                publisher,
+                outcome -> {
+                  attempts.incrementAndGet();
+                  throw new java.sql.SQLException("retry", "08001");
+                }));
+    org.junit.jupiter.api.Assertions.assertEquals(3, attempts.get());
+    assertTrue(dead.isEmpty());
+    PaymentConsumer.deliver(
+        record,
+        publisher,
+        outcome -> {
+          throw new java.sql.SQLException("duplicate", "23505");
+        });
+    org.junit.jupiter.api.Assertions.assertEquals(List.of("payments:1:7"), dead);
+    payload.addProperty("event_type", "payment.voided");
+    var ignored =
+        new org.apache.kafka.clients.consumer.ConsumerRecord<>(
+            "payments", 1, 8L, KEY, payload.toString());
+    PaymentConsumer.deliver(
+        ignored,
+        publisher,
+        outcome -> {
+          throw new AssertionError("unexpected void");
+        });
+    org.junit.jupiter.api.Assertions.assertEquals(1, dead.size());
   }
 }

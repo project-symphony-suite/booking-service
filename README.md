@@ -91,8 +91,19 @@ Mark optional references with JSpecify `@Nullable` and handle them before use.
 SpotBugs and PMD check production code alongside Checkstyle and Spotless.
 
 The integration target runs unit and integration tests together against the migrated
-database, Redis and Kafka. JaCoCo requires at least 80% line and 75% branch coverage
+database, Redis and Kafka. JaCoCo requires more than 95% line and branch coverage
 across the service. Open `target/site/jacoco/index.html` to inspect missed branches.
 The tests include malformed HTTP and event data, database outages and concurrent
 idempotency requests. These checks reduce risk. New runtime failures still need a
 regression test for the specific inputs and timing involved.
+
+## Currency validation
+
+The booking and availability tables reference a shared catalog. Incoming payment
+events must use the same ISO 4217 code. The snapshot uses the [SIX List One XML](https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml)
+dated 2026-09-17. It includes non-fund currencies with numeric minor units.
+Before upgrading, reconcile any codes outside that list. Migration validation
+stops on unknown codes without silently converting historical amounts.
+
+Refresh the catalog with a new migration and update BookingCurrencies together.
+The integration suite checks the full set for agreement.
