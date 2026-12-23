@@ -31,6 +31,14 @@ final class HttpEndpointsTest {
           java.util.regex.Pattern.compile("\\\"id\\\":\\\"([^\\\"]+)\\\"").matcher(created.body());
       assertTrue(idMatcher.find());
       String id = idMatcher.group(1);
+      assertEquals(200, get(client, port, "/v1/listings/test/availability").statusCode());
+      assertEquals(404, get(client, port, "/v1/bookings/missing").statusCode());
+      assertEquals(405, get(client, port, "/v1/bookings/" + id + "/cancel").statusCode());
+      var invalid =
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/bookings/" + id))
+              .DELETE()
+              .build();
+      assertEquals(405, client.send(invalid, HttpResponse.BodyHandlers.discarding()).statusCode());
       assertEquals(200, get(client, port, "/v1/bookings/" + id).statusCode());
       HttpRequest cancel =
           HttpRequest.newBuilder(
@@ -75,7 +83,10 @@ final class HttpEndpointsTest {
   private static HttpResponse<String> get(HttpClient client, int port, String path)
       throws IOException, InterruptedException {
     HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build();
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .header("X-Request-ID", "test-123")
+            .GET()
+            .build();
     return client.send(request, HttpResponse.BodyHandlers.ofString());
   }
 

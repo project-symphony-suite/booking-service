@@ -81,7 +81,7 @@ final class OutboxProbe {
                 })) {
           assertThrows(IllegalStateException.class, () -> crash.publishNext(id));
         }
-        try (var recovering = new OutboxRelay(pool, publisher::send)) {
+        try (var recovering = new OutboxRelay(pool, publisher)) {
           assertTrue(recovering.publishNext(id));
           if (next != null) {
             assertTrue(recovering.publishNext(id));

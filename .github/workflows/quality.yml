@@ -76,6 +76,7 @@ jobs:
           tar xzf gitleaks.tar.gz -C tools gitleaks
           chmod +x tools/*
       - run: make migrate migrate-status
-      - run: make check test-integration
+      - name: Static analysis, tests, integration and coverage gates
+        run: make check test-integration
       - run: gitleaks git --redact --no-banner .
       - run: make scan-image
