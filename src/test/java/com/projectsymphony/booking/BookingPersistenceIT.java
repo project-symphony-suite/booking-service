@@ -75,11 +75,23 @@ final class BookingPersistenceIT {
                   HttpResponse.BodyHandlers.ofString());
           assertEquals(200, read.statusCode());
           assertTrue(read.body().contains("pending_payment"));
+          var booking = UUID.fromString(matcher.group(1));
+          OutboxProbe.rollback(
+              repository.dataSource(),
+              booking,
+              "UPDATE bookings SET status='CANCELLED' WHERE id=?");
+          assertEquals(200, repository.cancel(booking).status());
+          OutboxProbe.verify(
+              repository.dataSource(), booking, booking, "booking.created", "booking.cancelled");
         } finally {
           server.stop(0);
         }
       } finally {
         try (Connection connection = repository.dataSource().getConnection()) {
+          execute(
+              connection,
+              "DELETE FROM booking_outbox WHERE aggregate_id IN (SELECT id FROM bookings WHERE idempotency_key=?)",
+              key);
           execute(connection, "DELETE FROM bookings WHERE idempotency_key = ?", key);
           execute(connection, "DELETE FROM idempotency_records WHERE idempotency_key = ?", key);
           execute(connection, "DELETE FROM availability_slots WHERE property_unit_id = ?", unit);
