@@ -54,3 +54,18 @@ make scan-image
 ```
 
 The image scan uses Trivy 0.69.3 in Docker and fails on high or critical vulnerabilities. If migrations or integration checks cannot connect, verify the service database already exists and both stores are healthy. Override `MVN`, `OSV` or `DBMATE` for custom executable locations.
+
+## Phase 5 transactional outbox
+
+Run `make migrate` before enabling the writer. PostgreSQL triggers append booking.created and booking.cancelled to `booking_outbox` in the same transaction as each transition. Idempotent replay does not generate a new transition. A rollback removes the corresponding event. Existing records are not backfilled.
+
+Configure `BOOKING_DATABASE_URL` and set `KAFKA_BOOTSTRAP_SERVERS=localhost:9092` for the local plaintext broker, then run `make run`. Provision `ps.booking.v1` as specified in the platform event catalog first. Without broker configuration PostgreSQL still records pending events for later delivery. The in-memory adapter cannot publish.
+
+The relay sends the v1 JSON envelope keyed by aggregate UUID with all-replica acknowledgement and producer idempotence. Each transaction locks one pending event. Other workers skip it and cannot overtake it for the same aggregate. Failed sends increment the durable attempt count and retry with exponential jitter up to 64 seconds. Investigate an increasing backlog using the query below. Restore the broker or correct the configuration and restart the service to continue. Preserve the original event IDs. A crash after delivery but before PostgreSQL commits the checkpoint can repeat an event, so consumers must deduplicate by event ID.
+
+```sql
+SELECT count(*), min(created_at), max(attempts)
+FROM booking_outbox WHERE published_at IS NULL;
+```
+
+For `make test-integration`, use a disposable migrated database without a competing relay, Redis, and a Kafka broker with topic creation and deletion allowed (default localhost port 9092). The suite creates unique topics, rolls back a transition, injects broker failure, interrupts checkpointing after a real acknowledgement and verifies identical replay before cleanup. GitHub provisions all three dependencies for each run.

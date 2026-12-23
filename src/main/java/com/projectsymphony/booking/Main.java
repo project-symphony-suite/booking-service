@@ -46,12 +46,19 @@ public final class Main {
         databaseUrl == null || databaseUrl.isBlank()
             ? null
             : new PostgresBookingRepository(databaseUrl, System.getenv("REDIS_URL"));
+    var relay =
+        OutboxRelay.start(
+            repository == null ? null : repository.dataSource(),
+            System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
     HttpServer server = start(config, repository);
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
                 () -> {
                   server.stop(1);
+                  if (relay != null) {
+                    relay.close();
+                  }
                   if (repository != null) {
                     repository.close();
                   }
