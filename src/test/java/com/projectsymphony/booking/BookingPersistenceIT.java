@@ -92,6 +92,10 @@ final class BookingPersistenceIT {
               connection,
               "DELETE FROM booking_outbox WHERE aggregate_id IN (SELECT id FROM bookings WHERE idempotency_key=?)",
               key);
+          execute(
+              connection,
+              "DELETE FROM inventory_reservations WHERE booking_id IN (SELECT id FROM bookings WHERE idempotency_key=?)",
+              key);
           execute(connection, "DELETE FROM bookings WHERE idempotency_key = ?", key);
           execute(connection, "DELETE FROM idempotency_records WHERE idempotency_key = ?", key);
           execute(connection, "DELETE FROM availability_slots WHERE property_unit_id = ?", unit);

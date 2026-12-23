@@ -28,7 +28,7 @@ After starting the platform PostgreSQL profile, apply or inspect the owned schem
 
 Responses include `X-Request-ID`; request logs are structured JSON.
 
-The first result and its request fingerprint are committed with the booking in one PostgreSQL transaction. Reusing a key with different input returns `409`; Redis caches results for 300 seconds and falls back to PostgreSQL on outage or expiry. Inventory holds and the payment saga remain Phase 6 work.
+The first result and its request fingerprint are committed with the booking in one PostgreSQL transaction. Reusing a key with different input returns `409`; Redis caches results for 300 seconds and falls back to PostgreSQL on outage or expiry. Replays return the original creation response. Read the booking by ID for its current status.
 
 ## Quality commands
 
@@ -55,7 +55,7 @@ make scan-image
 
 The image scan uses Trivy 0.69.3 in Docker and fails on high or critical vulnerabilities. If migrations or integration checks cannot connect, verify the service database already exists and both stores are healthy. Override `MVN`, `OSV` or `DBMATE` for custom executable locations.
 
-## Phase 5 transactional outbox
+## Transactional outbox
 
 Run `make migrate` before enabling the writer. PostgreSQL triggers append booking.created and booking.cancelled to `booking_outbox` in the same transaction as each transition. Idempotent replay does not generate a new transition. A rollback removes the corresponding event. Existing records are not backfilled.
 
@@ -69,3 +69,15 @@ FROM booking_outbox WHERE published_at IS NULL;
 ```
 
 For `make test-integration`, use a disposable migrated database without a competing relay, Redis, and a Kafka broker with topic creation and deletion allowed (default localhost port 9092). The suite creates unique topics, rolls back a transition, injects broker failure, interrupts checkpointing after a real acknowledgement and verifies identical replay before cleanup. GitHub provisions all three dependencies for each run.
+
+## Phase 6 payment saga
+
+In PostgreSQL mode, creation locks each available night in date order and checks its currency and total. The new booking, expected payment UUID, inventory decrement, one hold per night, idempotency record and creation event commit together. A missing or sold-out night yields HTTP 409 without a partial hold. The initial memory adapter and its availability stub are for development only. Always use the PostgreSQL creation response to determine whether the hold succeeded.
+
+- Set `BOOKING_HOLD_SECONDS` to 1–86400 (default 900). A periodic worker expires overdue holds even when Kafka is offline. A late outcome checks the database clock after locking the booking and cannot confirm expired inventory.
+- With `KAFKA_BOOTSTRAP_SERVERS`, the `ps.booking.v1.saga` group reads `ps.payment.v1`. Provision those event topics and `ps.booking.v1.saga.dlq` before starting. For an isolated drill set the same `SAGA_TOPIC_PREFIX` on both producers and consumers, and use separate migrated databases. A prefix alone does not isolate unpublished outbox rows.
+- The consumer validates the payment key, booking correlation, expected payment, customer, amount and currency. An authorized payment confirms all held nights. A decline cancels the booking and releases them. A cancellation after confirmation releases inventory and emits revision 3. Repeated cancellation returns the cancelled booking. Expiry and cancellation emit terminal events for Payment to compensate any late approval.
+- A booking row lock serializes competing transitions. Terminal-state guards prevent repeated compensation. Kafka offsets advance after the database commits or the dead-letter broker acknowledges the source coordinates of an invalid event. Database failures retry with jitter before rejoining from committed offsets. Monitor consumer lag and investigate failures before the source retention window closes.
+- Apply `make migrate` before deploying the new writer. The migration adds nullable saga fields and a partial expiry index. Earlier bookings have no automatic charge or expiry and keep the previous event format. Upgrade downstream consumers before enabling this producer. Drain writers before a rollback and roll the schema forward whenever saga data exists.
+
+Run `make check test-integration` against disposable local dependencies to exercise two concurrent clients, idempotent replay, deadlines, broker redelivery, DLQ handling and cancellation. Examine `inventory_reservations`, `bookings` and `booking_outbox` by booking ID to trace the local transaction. The state becomes visible to another service only after publication and consumption.

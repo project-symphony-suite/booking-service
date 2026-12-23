@@ -8,11 +8,21 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
-/** PostgreSQL adapter for the initial booking records. Inventory holds belong to the saga. */
-final class PostgresBookingRepository implements AutoCloseable {
+/** PostgreSQL booking store. Triggers apply inventory transitions and enqueue domain facts. */
+final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
   private final PostgresIdempotencyStore operations;
 
+  private final int holdSeconds;
+
   PostgresBookingRepository(String databaseUrl, String redisUrl) {
+    this(databaseUrl, redisUrl, 900);
+  }
+
+  PostgresBookingRepository(String databaseUrl, String redisUrl, int holdSeconds) {
+    if (holdSeconds < 1 || holdSeconds > 86400) {
+      throw new IllegalArgumentException("BOOKING_HOLD_SECONDS must be 1 to 86400");
+    }
+    this.holdSeconds = holdSeconds;
     operations = new PostgresIdempotencyStore(databaseUrl, redisUrl);
   }
 
@@ -33,19 +43,22 @@ final class PostgresBookingRepository implements AutoCloseable {
           try (PreparedStatement slots =
               connection.prepareStatement(
                   """
-          SELECT count(*), coalesce(sum(s.price_minor), 0), min(s.currency), max(s.currency)
+          WITH nights AS (SELECT s.price_minor, s.currency
           FROM availability_slots s
           JOIN property_units u ON u.id = s.property_unit_id
           JOIN properties p ON p.id = u.property_id
           WHERE s.property_unit_id = ? AND s.available_on >= ? AND s.available_on < ?
             AND s.remaining_units > 0 AND u.status = 'ACTIVE' AND p.status = 'ACTIVE'
+          ORDER BY s.available_on FOR UPDATE OF s)
+          SELECT count(*), sum(price_minor), min(currency), max(currency) FROM nights
+          HAVING sum(price_minor) BETWEEN 1 AND 9007199254740991 AND min(currency) ~ '^[A-Z]{3}$'
           """)) {
             slots.setObject(1, unitId);
             slots.setObject(2, checkIn);
             slots.setObject(3, checkOut);
             try (ResultSet rows = slots.executeQuery()) {
-              rows.next();
-              if (rows.getLong(1) != days
+              if (!rows.next()
+                  || rows.getLong(1) != days
                   || !java.util.Objects.equals(rows.getString(3), rows.getString(4))) {
                 return new PostgresIdempotencyStore.Result(
                     409, "{\"error\":\"listing_unavailable\"}");
@@ -58,8 +71,8 @@ final class PostgresBookingRepository implements AutoCloseable {
               connection.prepareStatement(
                   """
           INSERT INTO bookings
-            (customer_user_id, property_unit_id, check_in, check_out, status, total_minor, currency, idempotency_key)
-          VALUES (?, ?, ?, ?, 'PENDING_PAYMENT', ?, ?, ?)
+            (customer_user_id, property_unit_id, check_in, check_out, status, total_minor, currency, idempotency_key, payment_id, expires_at)
+          VALUES (?, ?, ?, ?, 'PENDING_PAYMENT', ?, ?, ?, gen_random_uuid(), clock_timestamp() + ? * interval '1 second')
           RETURNING id::text
           """)) {
             insert.setObject(1, userId);
@@ -69,6 +82,7 @@ final class PostgresBookingRepository implements AutoCloseable {
             insert.setLong(5, total);
             insert.setString(6, currency);
             insert.setString(7, key);
+            insert.setInt(8, holdSeconds);
             try (ResultSet rows = insert.executeQuery()) {
               rows.next();
               return new PostgresIdempotencyStore.Result(
@@ -103,8 +117,9 @@ final class PostgresBookingRepository implements AutoCloseable {
         PreparedStatement update =
             connection.prepareStatement(
                 """
-            UPDATE bookings SET status = 'CANCELLED', updated_at = now()
-            WHERE id = ? AND status IN ('PENDING_PAYMENT', 'CONFIRMED')
+            UPDATE bookings SET status = 'CANCELLED',
+                   updated_at = CASE WHEN status='CANCELLED' THEN updated_at ELSE clock_timestamp() END
+            WHERE id = ? AND status IN ('PENDING_PAYMENT', 'CONFIRMED', 'CANCELLED')
             RETURNING id::text, property_unit_id::text, customer_user_id::text, lower(status)
             """)) {
       update.setObject(1, id);
@@ -119,6 +134,66 @@ final class PostgresBookingRepository implements AutoCloseable {
     return find(id).status() == 404
         ? new PostgresIdempotencyStore.Result(404, "{\"error\":\"booking_not_found\"}")
         : new PostgresIdempotencyStore.Result(409, "{\"error\":\"booking_not_transitionable\"}");
+  }
+
+  @Override
+  public void apply(PaymentOutcome outcome) throws SQLException {
+    // Acquire the row before reading the deadline. A competing cancel or expiry wins once.
+    try (var connection = dataSource().getConnection()) {
+      connection.setAutoCommit(false);
+      try (var lock =
+          connection.prepareStatement(
+              """
+          SELECT payment_id,customer_user_id,total_minor,currency,status
+          FROM bookings WHERE id=? FOR UPDATE
+          """)) {
+        lock.setObject(1, outcome.bookingId());
+        try (var rows = lock.executeQuery()) {
+          if (!rows.next() || rows.getObject(1) == null) {
+            // Standalone and legacy payments have no saga.
+            connection.commit();
+            return;
+          }
+          if (!outcome.paymentId().equals(rows.getObject(1))
+              || !outcome.customerId().equals(rows.getObject(2))
+              || outcome.amount() != rows.getLong(3)
+              || !outcome.currency().equals(rows.getString(4))) {
+            throw new IllegalArgumentException("mismatched payment");
+          }
+          if ("PENDING_PAYMENT".equals(rows.getString(5))) {
+            try (var update =
+                connection.prepareStatement(
+                    """
+                UPDATE bookings SET status=CASE WHEN expires_at<=clock_timestamp()
+                  THEN 'EXPIRED' ELSE ? END, updated_at=clock_timestamp(), payment_event_id=?
+                WHERE id=? AND status='PENDING_PAYMENT'
+                """)) {
+              update.setString(1, outcome.authorized() ? "CONFIRMED" : "CANCELLED");
+              update.setObject(2, outcome.eventId());
+              update.setObject(3, outcome.bookingId());
+              update.executeUpdate();
+            }
+          }
+        }
+        connection.commit();
+      } catch (SQLException | RuntimeException failure) {
+        connection.rollback();
+        throw failure;
+      }
+    }
+  }
+
+  boolean expireNext() throws SQLException {
+    try (var connection = dataSource().getConnection();
+        var query =
+            connection.prepareStatement(
+                """
+            UPDATE bookings SET status='EXPIRED', updated_at=clock_timestamp()
+             WHERE id=(SELECT id FROM bookings WHERE status='PENDING_PAYMENT'
+              AND expires_at<=now() ORDER BY expires_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            """)) {
+      return query.executeUpdate() == 1;
+    }
   }
 
   boolean ready() {

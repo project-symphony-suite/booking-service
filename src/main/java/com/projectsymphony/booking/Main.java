@@ -45,17 +45,46 @@ public final class Main {
     PostgresBookingRepository repository =
         databaseUrl == null || databaseUrl.isBlank()
             ? null
-            : new PostgresBookingRepository(databaseUrl, System.getenv("REDIS_URL"));
+            : new PostgresBookingRepository(
+                databaseUrl,
+                System.getenv("REDIS_URL"),
+                Integer.parseInt(System.getenv().getOrDefault("BOOKING_HOLD_SECONDS", "900")));
+    String brokers = System.getenv("KAFKA_BOOTSTRAP_SERVERS");
+    String prefix = System.getenv().getOrDefault("SAGA_TOPIC_PREFIX", "");
+    if (!prefix.matches("[a-zA-Z0-9._-]{0,100}")) {
+      throw new IllegalArgumentException("Invalid SAGA_TOPIC_PREFIX");
+    }
     var relay =
-        OutboxRelay.start(
-            repository == null ? null : repository.dataSource(),
-            System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
+        OutboxRelay.start(repository == null ? null : repository.dataSource(), brokers, prefix);
+    var expiry = Executors.newSingleThreadScheduledExecutor();
+    if (repository != null) {
+      expiry.scheduleWithFixedDelay(
+          () -> {
+            try {
+              for (int i = 0; i < 100 && !Thread.currentThread().isInterrupted(); i++) {
+                if (!repository.expireNext()) {
+                  break;
+                }
+              }
+            } catch (SQLException | RuntimeException failure) {
+              LOG.warning("Booking expiration failed. Retrying on next sweep.");
+            }
+          },
+          0,
+          1,
+          java.util.concurrent.TimeUnit.SECONDS);
+    }
+    var payments = relay == null ? null : new PaymentConsumer(repository, brokers, prefix);
     HttpServer server = start(config, repository);
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
                 () -> {
                   server.stop(1);
+                  expiry.shutdownNow();
+                  if (payments != null) {
+                    payments.close();
+                  }
                   if (relay != null) {
                     relay.close();
                   }

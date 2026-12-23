@@ -35,14 +35,14 @@ final class OutboxRelay implements AutoCloseable {
     worker = Thread.ofPlatform().daemon().name("booking-outbox").unstarted(this::run);
   }
 
-  static OutboxRelay start(DataSource pool, String brokers) {
+  static OutboxRelay start(DataSource pool, String brokers, String prefix) {
     if (brokers == null || brokers.isBlank()) {
       return null;
     }
     if (pool == null) {
       throw new IllegalArgumentException("Kafka requires PostgreSQL");
     }
-    var relay = new OutboxRelay(pool, new KafkaPublisher(brokers, "ps.booking.v1"));
+    var relay = new OutboxRelay(pool, new KafkaPublisher(brokers, prefix + "ps.booking.v1"));
     relay.worker.start();
     return relay;
   }
