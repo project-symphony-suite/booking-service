@@ -1,9 +1,13 @@
 package com.projectsymphony.booking;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.Strictness;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -14,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.logging.Logger;
+import org.jspecify.annotations.Nullable;
 
 public final class Main {
   private static final Logger LOG = Logger.getLogger(Main.class.getName());
@@ -25,54 +30,96 @@ public final class Main {
     }
 
     String json() {
-      return "{\"id\":\""
-          + id
-          + "\",\"listingId\":\""
-          + listingId
-          + "\",\"userId\":\""
-          + userId
-          + "\",\"status\":\""
-          + status
-          + "\"}";
+      return JSON.toJson(this);
     }
   }
 
   private Main() {}
 
+  private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
+
   public static void main(String[] args) throws IOException {
-    Config config = Config.fromEnvironment();
-    String databaseUrl = System.getenv("BOOKING_DATABASE_URL");
-    PostgresBookingRepository repository =
-        databaseUrl == null || databaseUrl.isBlank()
-            ? null
-            : new PostgresBookingRepository(databaseUrl, System.getenv("REDIS_URL"));
-    var relay =
-        OutboxRelay.start(
-            repository == null ? null : repository.dataSource(),
-            System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
-    HttpServer server = start(config, repository);
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  server.stop(1);
-                  if (relay != null) {
-                    relay.close();
-                  }
-                  if (repository != null) {
-                    repository.close();
-                  }
-                }));
+    Runnable shutdown = launch(Config.fromEnvironment(), System.getenv());
+    Runtime.getRuntime().addShutdownHook(new Thread(shutdown));
     LOG.info("booking service started");
+  }
+
+  static Runnable launch(Config config, java.util.Map<String, String> env) throws IOException {
+    String prefix = env.getOrDefault("SAGA_TOPIC_PREFIX", "");
+    if (!prefix.matches("[a-zA-Z0-9._-]{0,100}")) {
+      throw new IllegalArgumentException("Invalid SAGA_TOPIC_PREFIX");
+    }
+    var cleanup = new java.util.ArrayDeque<Runnable>();
+    Runnable shutdown = () -> cleanup.forEach(Runnable::run);
+    try {
+      String databaseUrl = env.get("BOOKING_DATABASE_URL");
+      String brokers = env.get("KAFKA_BOOTSTRAP_SERVERS");
+      @Nullable PostgresBookingRepository repository =
+          databaseUrl == null || databaseUrl.isBlank()
+              ? null
+              : new PostgresBookingRepository(
+                  databaseUrl,
+                  env.get("REDIS_URL"),
+                  Integer.parseInt(env.getOrDefault("BOOKING_HOLD_SECONDS", "900")));
+      if (repository != null) {
+        cleanup.push(repository::close);
+      }
+      var relay =
+          OutboxRelay.start(repository == null ? null : repository.dataSource(), brokers, prefix);
+      if (relay != null) {
+        cleanup.push(relay::close);
+        var payments =
+            new PaymentConsumer(
+                java.util.Objects.requireNonNull(repository),
+                java.util.Objects.requireNonNull(brokers),
+                prefix);
+        cleanup.push(payments::close);
+      }
+      if (repository != null) {
+        var expiry = Executors.newSingleThreadScheduledExecutor();
+        cleanup.push(expiry::shutdownNow);
+        var sweep =
+            expiry.scheduleWithFixedDelay(
+                () -> expireBatch(repository::expireNext),
+                0,
+                1,
+                java.util.concurrent.TimeUnit.SECONDS);
+        cleanup.push(() -> sweep.cancel(true));
+      }
+      HttpServer server = start(config, repository);
+      cleanup.push(() -> server.stop(1));
+      return shutdown;
+    } catch (IOException | RuntimeException failure) {
+      shutdown.run();
+      throw failure;
+    }
+  }
+
+  @FunctionalInterface
+  interface Expiration {
+    boolean expireNext() throws SQLException;
+  }
+
+  static void expireBatch(Expiration expiration) {
+    try {
+      for (int i = 0; i < 100 && !Thread.currentThread().isInterrupted(); i++) {
+        if (!expiration.expireNext()) {
+          break;
+        }
+      }
+    } catch (SQLException | RuntimeException failure) {
+      LOG.warning("Booking expiration failed. Retrying on next sweep.");
+    }
   }
 
   static HttpServer start(Config config) throws IOException {
     return start(config, null);
   }
 
-  static HttpServer start(Config config, PostgresBookingRepository repository) throws IOException {
+  static HttpServer start(Config config, @Nullable PostgresBookingRepository repository)
+      throws IOException {
     HttpServer server = HttpServer.create(new InetSocketAddress(config.port()), 0);
-    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+    server.setExecutor(Thread.ofVirtual()::start);
     server.createContext("/health", exchange -> respond(exchange, 200, "{\"status\":\"ok\"}"));
     server.createContext(
         "/ready",
@@ -92,8 +139,22 @@ public final class Main {
         exchange -> {
           String path = exchange.getRequestURI().getPath();
           if (path.equals("/v1/bookings") && exchange.getRequestMethod().equals("POST")) {
-            String body =
-                new String(readBounded(exchange.getRequestBody()), StandardCharsets.UTF_8);
+            byte[] bytes = exchange.getRequestBody().readNBytes(8193);
+            if (bytes.length > 8192) {
+              respond(exchange, 413, "{\"error\":\"body_too_large\"}");
+              return;
+            }
+            JsonObject body;
+            try {
+              body = JSON.fromJson(new String(bytes, StandardCharsets.UTF_8), JsonObject.class);
+            } catch (JsonParseException invalid) {
+              respond(exchange, 400, "{\"error\":\"invalid_json\"}");
+              return;
+            }
+            if (body == null) {
+              respond(exchange, 400, "{\"error\":\"invalid_json\"}");
+              return;
+            }
             String listingId = jsonString(body, "listingId"), userId = jsonString(body, "userId");
             if (listingId == null
                 || listingId.isBlank()
@@ -189,19 +250,11 @@ public final class Main {
     return server;
   }
 
-  private static byte[] readBounded(InputStream input) throws IOException {
-    byte[] bytes = input.readNBytes(8193);
-    if (bytes.length > 8192) {
-      throw new IOException("request body too large");
-    }
-    return bytes;
-  }
-
-  private static String jsonString(String body, String key) {
-    var matcher =
-        java.util.regex.Pattern.compile("\\\"" + key + "\\\"\\s*:\\s*\\\"([^\\\"\\\\]*)\\\"")
-            .matcher(body);
-    return matcher.find() ? matcher.group(1) : null;
+  private static @Nullable String jsonString(JsonObject body, String key) {
+    var value = body.get(key);
+    return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+        ? value.getAsString()
+        : null;
   }
 
   private static void respond(HttpExchange exchange, int status, String body) throws IOException {
