@@ -3,9 +3,10 @@ WORKDIR /workspace
 COPY pom.xml .
 COPY config ./config
 COPY src ./src
-RUN mvn -q -DskipTests package
+RUN --mount=type=secret,id=maven_settings,target=/root/.m2/settings.xml mvn -q -DskipTests package
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre-alpine
+RUN apk upgrade --no-cache
 WORKDIR /app
 COPY --from=build /workspace/target/booking-service-0.1.0-SNAPSHOT.jar /app/booking-service.jar
 USER 10001:10001

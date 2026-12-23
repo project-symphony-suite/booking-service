@@ -1,0 +1,75 @@
+name: Pull request quality
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Required quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.2-alpine
+        env:
+          POSTGRES_USER: booking
+          POSTGRES_PASSWORD: booking_local_only
+          POSTGRES_DB: booking
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U booking"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7.4.2-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir tools
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          artifact=org/apache/maven/apache-maven/3.10.3/apache-maven-3.10.3-bin.tar.gz
+          mirror=https://maven-central.storage-download.googleapis.com/maven2
+          if ! curl -fsSL --retry 2 "$mirror/$artifact" -o maven.tar.gz; then
+            curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$artifact" -o maven.tar.gz
+          fi
+          mkdir -p "$HOME/.m2"
+          cat > "$HOME/.m2/settings.xml" <<SETTINGS
+          <settings><mirrors><mirror>
+            <id>google-central</id>
+            <mirrorOf>central</mirrorOf>
+            <url>$mirror</url>
+          </mirror></mirrors></settings>
+          SETTINGS
+          echo "BUILD_SETTINGS=--secret id=maven_settings,src=$HOME/.m2/settings.xml" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/apache-maven-3.10.3/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 3 https://github.com/amacneil/dbmate/releases/download/v2.39.0/dbmate-linux-amd64 -o tools/dbmate
+          curl -fsSL --retry 3 https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 -o tools/osv-scanner
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o gitleaks.tar.gz
+          sha256sum --check <<'SUMS'
+          b1700e1b386c37af31b844749c33b478b7074646af6bd7f399eede47538176a1  maven.tar.gz
+          a11ed8783821c7b43bb00b5e9a25ff01114826576077c496907830d691ed7b5c  tools/dbmate
+          8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  tools/osv-scanner
+          551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz
+          SUMS
+          tar xzf maven.tar.gz
+          tar xzf gitleaks.tar.gz -C tools gitleaks
+          chmod +x tools/*
+      - run: make migrate migrate-status
+      - run: make check test-integration
+      - run: gitleaks git --redact --no-banner .
+      - run: make scan-image
