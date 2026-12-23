@@ -76,7 +76,7 @@ final class PaymentConsumer implements AutoCloseable {
       consumer.subscribe(List.of(topic));
       while (!stopping) {
         for (var record : consumer.poll(Duration.ofMillis(300))) {
-          deliver(record, dead);
+          deliver(record, dead, handler);
           consumer.commitSync(
               Map.of(
                   new TopicPartition(topic, record.partition()),
@@ -87,7 +87,8 @@ final class PaymentConsumer implements AutoCloseable {
     }
   }
 
-  private void deliver(ConsumerRecord<String, String> record, EventPublisher dead)
+  static void deliver(
+      ConsumerRecord<String, String> record, EventPublisher dead, PaymentHandler handler)
       throws SQLException, IOException, InterruptedException {
     try {
       var outcome = PaymentEnvelope.decode(record.key(), record.value());
@@ -109,7 +110,7 @@ final class PaymentConsumer implements AutoCloseable {
         }
       }
     } catch (IllegalArgumentException invalid) {
-      String source = topic + ":" + record.partition() + ":" + record.offset();
+      String source = record.topic() + ":" + record.partition() + ":" + record.offset();
       dead.send(source, "{\"source\":\"" + source + "\",\"reason\":\"invalid_payment\"}");
     }
   }

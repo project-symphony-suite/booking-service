@@ -197,6 +197,14 @@ final class BookingSagaIT {
     String prefix = "test." + UUID.randomUUID() + ".";
     String topic = prefix + "ps.payment.v1";
     String dlq = prefix + "ps.booking.v1.saga.dlq";
+    var attempts = new java.util.concurrent.atomic.AtomicInteger();
+    PaymentHandler transientFailure =
+        outcome -> {
+          if (attempts.incrementAndGet() <= 3) {
+            throw new java.sql.SQLException("Temporary database failure", "08006");
+          }
+          store.apply(outcome);
+        };
     var topics = List.of(topic, dlq);
     try (var admin = Admin.create(Map.of("bootstrap.servers", brokers))) {
       admin
@@ -209,7 +217,7 @@ final class BookingSagaIT {
                   Map.<String, Object>of("bootstrap.servers", brokers, "enable.auto.commit", false),
                   new StringDeserializer(),
                   new StringDeserializer());
-          var consumer = new PaymentConsumer(store, brokers, prefix)) {
+          var consumer = new PaymentConsumer(transientFailure, brokers, prefix)) {
         var parts = List.of(new TopicPartition(dlq, 0));
         reader.assign(parts);
         reader.seekToBeginning(parts);
@@ -232,6 +240,7 @@ final class BookingSagaIT {
         publisher.send(payment.paymentId().toString(), "invalid");
         var records = reader.poll(Duration.ofSeconds(25));
         assertEquals(1, records.count());
+        assertEquals(5, attempts.get());
         assertTrue(records.iterator().next().value().contains(topic + ":0:2"));
         verify("CONFIRMED", "CONFIRMED", 0, 2);
         assertEquals(200, store.cancel(payment.bookingId()).status());
@@ -271,5 +280,62 @@ final class BookingSagaIT {
     assertTrue(store.find(id).body().contains("pending_payment"));
     assertEquals(200, store.cancel(id).status());
     assertEquals(200, store.cancel(id).status());
+  }
+
+  @Test
+  void databaseAcceptsOnlySupportedCurrencies() throws Exception {
+    try (var conn = store.dataSource().getConnection();
+        var ps = conn.prepareStatement("SELECT code FROM booking_currencies");
+        var rows = ps.executeQuery()) {
+      var codes = new java.util.HashSet<String>();
+      while (rows.next()) {
+        codes.add(rows.getString(1));
+      }
+      assertEquals(BookingCurrencies.CODES, codes);
+    }
+    var payment = pending(true);
+    for (String code : List.of("ZZZ", "XXX", "XTS", "BGN", "usd", "123")) {
+      var availability =
+          assertThrows(
+              java.sql.SQLException.class,
+              () ->
+                  execute(
+                      "UPDATE availability_slots SET currency=? WHERE property_unit_id=?",
+                      code,
+                      unit));
+      assertTrue(availability.getSQLState().startsWith("23"));
+      var transaction =
+          assertThrows(
+              java.sql.SQLException.class,
+              () ->
+                  execute("UPDATE bookings SET currency=? WHERE id=?", code, payment.bookingId()));
+      assertTrue(transaction.getSQLState().startsWith("23"));
+    }
+  }
+
+  @Test
+  void incompleteOrMixedCurrencyAvailabilityIsRejected() throws Exception {
+    assertEquals(409, store.create(key, unit, user, first, first.plusDays(3)).status());
+    execute(
+        "UPDATE availability_slots SET currency='INR' WHERE property_unit_id=? AND available_on=?",
+        unit,
+        first);
+    assertEquals(409, create(key + "other").status());
+  }
+
+  @Test
+  void legacyBookingCannotBeChangedByASagaPayment() throws Exception {
+    UUID id = UUID.randomUUID();
+    execute(
+        "INSERT INTO bookings(id,customer_user_id,property_unit_id,check_in,check_out,total_minor,currency,idempotency_key) VALUES (?,?,?,?,?,1000,'USD',?)",
+        id,
+        user,
+        unit,
+        first,
+        first.plusDays(2),
+        key);
+    store.apply(
+        new PaymentOutcome(UUID.randomUUID(), id, UUID.randomUUID(), user, 1000, "USD", true));
+    assertEquals("PENDING_PAYMENT", execute("SELECT status FROM bookings WHERE id=?", id));
   }
 }

@@ -39,69 +39,77 @@ public final class Main {
   private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
 
   public static void main(String[] args) throws IOException {
-    Config config = Config.fromEnvironment();
-    String databaseUrl = System.getenv("BOOKING_DATABASE_URL");
-    @Nullable PostgresBookingRepository repository =
-        databaseUrl == null || databaseUrl.isBlank()
-            ? null
-            : new PostgresBookingRepository(
-                databaseUrl,
-                System.getenv("REDIS_URL"),
-                Integer.parseInt(System.getenv().getOrDefault("BOOKING_HOLD_SECONDS", "900")));
-    String brokers = System.getenv("KAFKA_BOOTSTRAP_SERVERS");
-    String prefix = System.getenv().getOrDefault("SAGA_TOPIC_PREFIX", "");
+    Runnable shutdown = launch(Config.fromEnvironment(), System.getenv());
+    Runtime.getRuntime().addShutdownHook(new Thread(shutdown));
+    LOG.info("booking service started");
+  }
+
+  static Runnable launch(Config config, java.util.Map<String, String> env) throws IOException {
+    String prefix = env.getOrDefault("SAGA_TOPIC_PREFIX", "");
     if (!prefix.matches("[a-zA-Z0-9._-]{0,100}")) {
       throw new IllegalArgumentException("Invalid SAGA_TOPIC_PREFIX");
     }
-    var relay =
-        OutboxRelay.start(repository == null ? null : repository.dataSource(), brokers, prefix);
-    var expiry = Executors.newSingleThreadScheduledExecutor();
-    var sweep =
-        repository == null
-            ? null
-            : expiry.scheduleWithFixedDelay(
-                () -> {
-                  try {
-                    for (int i = 0; i < 100 && !Thread.currentThread().isInterrupted(); i++) {
-                      if (!repository.expireNext()) {
-                        break;
-                      }
-                    }
-                  } catch (SQLException | RuntimeException failure) {
-                    LOG.warning("Booking expiration failed. Retrying on next sweep.");
-                  }
-                },
-                0,
-                1,
-                java.util.concurrent.TimeUnit.SECONDS);
-    var payments =
-        relay == null
-            ? null
-            : new PaymentConsumer(
+    var cleanup = new java.util.ArrayDeque<Runnable>();
+    Runnable shutdown = () -> cleanup.forEach(Runnable::run);
+    try {
+      String databaseUrl = env.get("BOOKING_DATABASE_URL");
+      String brokers = env.get("KAFKA_BOOTSTRAP_SERVERS");
+      @Nullable PostgresBookingRepository repository =
+          databaseUrl == null || databaseUrl.isBlank()
+              ? null
+              : new PostgresBookingRepository(
+                  databaseUrl,
+                  env.get("REDIS_URL"),
+                  Integer.parseInt(env.getOrDefault("BOOKING_HOLD_SECONDS", "900")));
+      if (repository != null) {
+        cleanup.push(repository::close);
+      }
+      var relay =
+          OutboxRelay.start(repository == null ? null : repository.dataSource(), brokers, prefix);
+      if (relay != null) {
+        cleanup.push(relay::close);
+        var payments =
+            new PaymentConsumer(
                 java.util.Objects.requireNonNull(repository),
                 java.util.Objects.requireNonNull(brokers),
                 prefix);
-    HttpServer server = start(config, repository);
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  server.stop(1);
-                  if (sweep != null) {
-                    sweep.cancel(true);
-                  }
-                  expiry.shutdownNow();
-                  if (payments != null) {
-                    payments.close();
-                  }
-                  if (relay != null) {
-                    relay.close();
-                  }
-                  if (repository != null) {
-                    repository.close();
-                  }
-                }));
-    LOG.info("booking service started");
+        cleanup.push(payments::close);
+      }
+      if (repository != null) {
+        var expiry = Executors.newSingleThreadScheduledExecutor();
+        cleanup.push(expiry::shutdownNow);
+        var sweep =
+            expiry.scheduleWithFixedDelay(
+                () -> expireBatch(repository::expireNext),
+                0,
+                1,
+                java.util.concurrent.TimeUnit.SECONDS);
+        cleanup.push(() -> sweep.cancel(true));
+      }
+      HttpServer server = start(config, repository);
+      cleanup.push(() -> server.stop(1));
+      return shutdown;
+    } catch (IOException | RuntimeException failure) {
+      shutdown.run();
+      throw failure;
+    }
+  }
+
+  @FunctionalInterface
+  interface Expiration {
+    boolean expireNext() throws SQLException;
+  }
+
+  static void expireBatch(Expiration expiration) {
+    try {
+      for (int i = 0; i < 100 && !Thread.currentThread().isInterrupted(); i++) {
+        if (!expiration.expireNext()) {
+          break;
+        }
+      }
+    } catch (SQLException | RuntimeException failure) {
+      LOG.warning("Booking expiration failed. Retrying on next sweep.");
+    }
   }
 
   static HttpServer start(Config config) throws IOException {

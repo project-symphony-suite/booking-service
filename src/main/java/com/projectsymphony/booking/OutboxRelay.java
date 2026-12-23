@@ -71,44 +71,55 @@ final class OutboxRelay implements AutoCloseable {
   boolean publishNext(@Nullable UUID aggregate) throws SQLException, InterruptedException {
     try (var conn = pool.getConnection()) {
       conn.setAutoCommit(false);
-      try (var select = conn.prepareStatement(SELECT)) {
-        select.setObject(1, aggregate);
-        select.setObject(2, aggregate);
-        try (var rows = select.executeQuery()) {
-          if (!rows.next()) {
-            conn.rollback();
-            return false;
-          }
-          UUID id = rows.getObject(1, UUID.class);
-          try {
-            publisher.send(rows.getString(2), rows.getString(4));
-            try (var ack =
-                conn.prepareStatement(
-                    "UPDATE booking_outbox SET published_at=clock_timestamp() WHERE id=?")) {
-              ack.setObject(1, id);
-              ack.executeUpdate();
-            }
-          } catch (IOException failure) {
-            int attempts = rows.getInt(3);
-            long delay =
-                ThreadLocalRandom.current().nextLong(500, 1001) * (1L << Math.min(6, attempts));
-            try (var retry =
-                conn.prepareStatement(
-                    "UPDATE booking_outbox SET attempts=attempts+1, retry_at=clock_timestamp()+? * interval '1 millisecond' WHERE id=?")) {
-              retry.setLong(1, delay);
-              retry.setObject(2, id);
-              retry.executeUpdate();
-            }
-            LOG.warning("Outbox send failed for event " + id + " retry in " + delay + " ms");
-          }
-          conn.commit();
-          return true;
-        }
+      try {
+        return publishLocked(conn, aggregate);
       } catch (SQLException | RuntimeException | InterruptedException e) {
         conn.rollback();
         throw e;
       }
     }
+  }
+
+  private boolean publishLocked(java.sql.Connection conn, @Nullable UUID aggregate)
+      throws SQLException, InterruptedException {
+    try (var select = conn.prepareStatement(SELECT)) {
+      select.setObject(1, aggregate);
+      select.setObject(2, aggregate);
+      try (var rows = select.executeQuery()) {
+        return publishRow(conn, rows);
+      }
+    }
+  }
+
+  private boolean publishRow(java.sql.Connection conn, java.sql.ResultSet rows)
+      throws SQLException, InterruptedException {
+    if (!rows.next()) {
+      conn.rollback();
+      return false;
+    }
+    UUID id = rows.getObject(1, UUID.class);
+    try {
+      publisher.send(rows.getString(2), rows.getString(4));
+      try (var ack =
+          conn.prepareStatement(
+              "UPDATE booking_outbox SET published_at=clock_timestamp() WHERE id=?")) {
+        ack.setObject(1, id);
+        ack.executeUpdate();
+      }
+    } catch (IOException failure) {
+      int attempts = rows.getInt(3);
+      long delay = ThreadLocalRandom.current().nextLong(500, 1001) * (1L << Math.min(6, attempts));
+      try (var retry =
+          conn.prepareStatement(
+              "UPDATE booking_outbox SET attempts=attempts+1, retry_at=clock_timestamp()+? * interval '1 millisecond' WHERE id=?")) {
+        retry.setLong(1, delay);
+        retry.setObject(2, id);
+        retry.executeUpdate();
+      }
+      LOG.warning("Outbox send failed for event " + id + " retry in " + delay + " ms");
+    }
+    conn.commit();
+    return true;
   }
 
   @Override

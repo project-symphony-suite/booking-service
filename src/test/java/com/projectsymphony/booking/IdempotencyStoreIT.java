@@ -73,6 +73,17 @@ final class IdempotencyStoreIT {
 
         String cacheKey = PostgresIdempotencyStore.cacheKey(key);
         assertNotNull(redis.get(cacheKey));
+        redis.set(cacheKey, "corrupt");
+        assertEquals(
+            "created",
+            first
+                .execute(
+                    key,
+                    "same-request",
+                    connection -> {
+                      throw new SQLException("cache corruption must fall back to database");
+                    })
+                .body());
         Thread.sleep(2200);
         assertNull(redis.get(cacheKey));
         assertEquals(
