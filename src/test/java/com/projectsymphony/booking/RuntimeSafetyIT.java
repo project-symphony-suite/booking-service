@@ -72,6 +72,16 @@ final class RuntimeSafetyIT {
     return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
   }
 
+  private static int postWithKey(HttpClient client, String path, String body) throws Exception {
+    var request =
+        HttpRequest.newBuilder(URI.create(path))
+            .timeout(java.time.Duration.ofSeconds(5))
+            .header("Idempotency-Key", UUID.randomUUID().toString())
+            .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build();
+    return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+  }
+
   @Test
   void rejectsMalformedAndUnavailableRequests() throws Exception {
     int port;
@@ -119,6 +129,21 @@ final class RuntimeSafetyIT {
         assertEquals(404, send(client, "GET", host + "/v1/listings/foo", ""));
         assertEquals(404, send(client, "POST", host + "/v1/listings/foo/availability", ""));
         repository.dataSource().close();
+        // A database call would return 503. Reject aliases before any lookup or write.
+        String shortId = "1-1-1-1-1";
+        assertEquals(404, send(client, "GET", api + "/" + shortId, ""));
+        assertEquals(404, send(client, "POST", api + "/" + shortId + "/cancel", ""));
+        String valid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+        String template =
+            """
+            {"listingId":"%s","userId":"%s","checkIn":"2031-01-01","checkOut":"2031-01-02"}
+            """;
+        for (String payload :
+            new String[] {template.formatted(shortId, valid), template.formatted(valid, shortId)}) {
+          assertEquals(400, postWithKey(client, create, payload));
+        }
+        assertEquals(503, postWithKey(client, create, template.formatted(valid, valid)));
+
         String body =
             "{\"listingId\":\""
                 + UUID.randomUUID()

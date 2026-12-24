@@ -177,8 +177,8 @@ public final class Main {
                 var result =
                     repository.create(
                         key,
-                        UUID.fromString(listingId),
-                        UUID.fromString(userId),
+                        CanonicalUuid.parse(listingId),
+                        CanonicalUuid.parse(userId),
                         LocalDate.parse(checkIn),
                         LocalDate.parse(checkOut));
                 respond(exchange, result.status(), result.body());
@@ -203,7 +203,7 @@ public final class Main {
             String id = cancel ? tail.substring(0, tail.length() - 7) : tail;
             if (repository != null) {
               try {
-                UUID bookingId = UUID.fromString(id);
+                UUID bookingId = CanonicalUuid.parse(id);
                 if ((cancel && exchange.getRequestMethod().equals("POST"))
                     || (!cancel && exchange.getRequestMethod().equals("GET"))) {
                   var result = cancel ? repository.cancel(bookingId) : repository.find(bookingId);
