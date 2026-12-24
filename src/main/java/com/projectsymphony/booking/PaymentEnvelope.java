@@ -76,9 +76,7 @@ final class PaymentEnvelope {
 
   private static UUID uuid(JsonObject obj, String name) {
     String value = text(obj, name);
-    UUID id = UUID.fromString(value);
-    require(id.toString().equalsIgnoreCase(value));
-    return id;
+    return CanonicalUuid.parse(value);
   }
 
   private static long integer(JsonObject obj, String name) {

@@ -22,7 +22,7 @@ After starting the platform PostgreSQL profile, apply or inspect the owned schem
 - `GET /ready`: process and configured PostgreSQL readiness.
 - `GET /metrics`: Prometheus text exposition.
 - `GET /v1/listings/{listingId}/availability`: Phase 3 in-memory availability response.
-- `POST /v1/bookings`: in PostgreSQL mode, send `Idempotency-Key` and JSON `{ "listingId", "userId", "checkIn", "checkOut" }`. IDs are UUIDs; `listingId` identifies a property unit and dates use ISO format. Prices come from availability slots. A successful request creates a pending payment booking. The memory adapter accepts the original `listingId` and `userId` fields.
+- `POST /v1/bookings`: in PostgreSQL mode, send `Idempotency-Key` and JSON `{ "listingId", "userId", "checkIn", "checkOut" }`. IDs must be full UUIDs in 8-4-4-4-12 hexadecimal format on HTTP paths and in request bodies (either case accepted); `listingId` identifies a property unit and dates use ISO format. Prices come from availability slots. A successful request creates a pending payment booking. The memory adapter accepts the original `listingId` and `userId` fields.
 - `GET /v1/bookings/{bookingId}`: reads the booking.
 - `POST /v1/bookings/{bookingId}/cancel`: transitions the booking to cancelled.
 
