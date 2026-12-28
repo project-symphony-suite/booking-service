@@ -86,7 +86,7 @@ public final class Main {
                 java.util.concurrent.TimeUnit.SECONDS);
         cleanup.push(() -> sweep.cancel(true));
       }
-      HttpServer server = start(config, repository);
+      HttpServer server = start(config, repository, env);
       cleanup.push(() -> server.stop(1));
       return shutdown;
     } catch (IOException | RuntimeException failure) {
@@ -112,12 +112,12 @@ public final class Main {
     }
   }
 
-  static HttpServer start(Config config) throws IOException {
-    return start(config, null);
-  }
-
-  static HttpServer start(Config config, @Nullable PostgresBookingRepository repository)
+  static HttpServer start(
+      Config config,
+      @Nullable PostgresBookingRepository repository,
+      java.util.Map<String, String> environment)
       throws IOException {
+    Access access = new Access(environment);
     HttpServer server = HttpServer.create(new InetSocketAddress(config.port()), 0);
     server.setExecutor(Thread.ofVirtual()::start);
     server.createContext("/health", exchange -> respond(exchange, 200, "{\"status\":\"ok\"}"));
@@ -137,6 +137,12 @@ public final class Main {
     server.createContext(
         "/v1/bookings",
         exchange -> {
+          var decision = access.guest(exchange.getRequestHeaders());
+          UUID owner = decision.subject();
+          if (owner == null) {
+            respond(exchange, decision.status(), "{\"error\":\"access_denied\"}");
+            return;
+          }
           String path = exchange.getRequestURI().getPath();
           if (path.equals("/v1/bookings") && exchange.getRequestMethod().equals("POST")) {
             byte[] bytes = exchange.getRequestBody().readNBytes(8193);
@@ -174,11 +180,15 @@ public final class Main {
                   respond(exchange, 400, "{\"error\":\"invalid_booking\"}");
                   return;
                 }
+                if (!CanonicalUuid.parse(userId).equals(owner)) {
+                  respond(exchange, 403, "{\"error\":\"forbidden\"}");
+                  return;
+                }
                 var result =
                     repository.create(
                         key,
                         CanonicalUuid.parse(listingId),
-                        CanonicalUuid.parse(userId),
+                        owner,
                         LocalDate.parse(checkIn),
                         LocalDate.parse(checkOut));
                 respond(exchange, result.status(), result.body());
@@ -191,13 +201,17 @@ public final class Main {
               }
               return;
             }
+            if (!owner.toString().equalsIgnoreCase(userId)) {
+              respond(exchange, 403, "{\"error\":\"forbidden\"}");
+              return;
+            }
             Booking booking =
-                new Booking(UUID.randomUUID().toString(), listingId, userId, "confirmed");
+                new Booking(UUID.randomUUID().toString(), listingId, owner.toString(), "confirmed");
             BOOKINGS.put(booking.id(), booking);
             respond(exchange, 201, booking.json());
             return;
           }
-          if (!path.equals("/v1/bookings")) {
+          if (path.startsWith("/v1/bookings/")) {
             String tail = path.substring("/v1/bookings/".length());
             boolean cancel = tail.endsWith("/cancel");
             String id = cancel ? tail.substring(0, tail.length() - 7) : tail;
@@ -206,7 +220,10 @@ public final class Main {
                 UUID bookingId = CanonicalUuid.parse(id);
                 if ((cancel && exchange.getRequestMethod().equals("POST"))
                     || (!cancel && exchange.getRequestMethod().equals("GET"))) {
-                  var result = cancel ? repository.cancel(bookingId) : repository.find(bookingId);
+                  var result =
+                      cancel
+                          ? repository.cancel(bookingId, owner)
+                          : repository.find(bookingId, owner);
                   respond(exchange, result.status(), result.body());
                 } else {
                   respond(exchange, 405, "{\"error\":\"method_not_allowed\"}");
@@ -219,7 +236,7 @@ public final class Main {
               return;
             }
             Booking booking = BOOKINGS.get(id);
-            if (booking == null) {
+            if (booking == null || !booking.userId().equals(owner.toString())) {
               respond(exchange, 404, "{\"error\":\"booking_not_found\"}");
               return;
             }
@@ -239,6 +256,12 @@ public final class Main {
     server.createContext(
         "/v1/listings/",
         exchange -> {
+          var decision = access.guest(exchange.getRequestHeaders());
+          UUID owner = decision.subject();
+          if (owner == null) {
+            respond(exchange, decision.status(), "{\"error\":\"access_denied\"}");
+            return;
+          }
           String path = exchange.getRequestURI().getPath();
           if (exchange.getRequestMethod().equals("GET") && path.endsWith("/availability")) {
             respond(exchange, 200, "{\"available\":true}");

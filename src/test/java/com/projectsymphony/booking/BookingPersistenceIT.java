@@ -25,7 +25,7 @@ final class BookingPersistenceIT {
     }
     UUID property = UUID.randomUUID();
     UUID unit = UUID.randomUUID();
-    UUID user = UUID.randomUUID();
+    UUID user = AccessFixture.USER;
     String key = "phase4-booking-" + UUID.randomUUID();
     try (var repository = new PostgresBookingRepository(database, redis)) {
       try {
@@ -49,7 +49,8 @@ final class BookingPersistenceIT {
         try (ServerSocket socket = new ServerSocket(0)) {
           port = socket.getLocalPort();
         }
-        var server = Main.start(new Config(port), repository);
+        var server =
+            Main.start(new Config(port), repository, AccessFixture.env(java.util.Map.of()));
         try (HttpClient client = HttpClient.newHttpClient()) {
           String body =
               "{\"listingId\":\""
@@ -70,6 +71,7 @@ final class BookingPersistenceIT {
                   HttpRequest.newBuilder(
                           URI.create(
                               "http://127.0.0.1:" + port + "/v1/bookings/" + matcher.group(1)))
+                      .header("Authorization", AccessFixture.guest())
                       .GET()
                       .build(),
                   HttpResponse.BodyHandlers.ofString());
@@ -80,7 +82,11 @@ final class BookingPersistenceIT {
               repository.dataSource(),
               booking,
               "UPDATE bookings SET status='CANCELLED' WHERE id=?");
-          assertEquals(200, repository.cancel(booking).status());
+          var stranger = UUID.randomUUID();
+          assertEquals(404, repository.find(booking, stranger).status());
+          assertEquals(404, repository.cancel(booking, stranger).status());
+          assertEquals(200, repository.find(booking, user).status());
+          assertEquals(200, repository.cancel(booking, user).status());
           OutboxProbe.verify(
               repository.dataSource(), booking, booking, "booking.created", "booking.cancelled");
         } finally {
@@ -122,6 +128,7 @@ final class BookingPersistenceIT {
         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/bookings"))
             .header("Content-Type", "application/json")
             .header("Idempotency-Key", key)
+            .header("Authorization", AccessFixture.guest())
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
     return client.send(request, HttpResponse.BodyHandlers.ofString());

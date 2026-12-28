@@ -16,14 +16,15 @@ final class HttpEndpointsTest {
   @Test
   void bookingCanBeCreatedReadAndCancelledInMemory() throws Exception {
     int port = availablePort();
-    HttpServer server = Main.start(new Config(port));
+    HttpServer server = Main.start(new Config(port), null, AccessFixture.env(java.util.Map.of()));
     try (HttpClient client = HttpClient.newHttpClient()) {
       HttpRequest create =
           HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/bookings"))
               .header("Content-Type", "application/json")
+              .header("Authorization", AccessFixture.guest())
               .POST(
                   HttpRequest.BodyPublishers.ofString(
-                      "{\"listingId\":\"listing-1\",\"userId\":\"user-1\"}"))
+                      "{\"listingId\":\"listing-1\",\"userId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}"))
               .build();
       HttpResponse<String> created = client.send(create, HttpResponse.BodyHandlers.ofString());
       assertEquals(201, created.statusCode());
@@ -36,6 +37,7 @@ final class HttpEndpointsTest {
       assertEquals(405, get(client, port, "/v1/bookings/" + id + "/cancel").statusCode());
       var invalid =
           HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/bookings/" + id))
+              .header("Authorization", AccessFixture.guest())
               .DELETE()
               .build();
       assertEquals(405, client.send(invalid, HttpResponse.BodyHandlers.discarding()).statusCode());
@@ -43,6 +45,7 @@ final class HttpEndpointsTest {
       HttpRequest cancel =
           HttpRequest.newBuilder(
                   URI.create("http://127.0.0.1:" + port + "/v1/bookings/" + id + "/cancel"))
+              .header("Authorization", AccessFixture.guest())
               .POST(HttpRequest.BodyPublishers.noBody())
               .build();
       HttpResponse<String> cancelled = client.send(cancel, HttpResponse.BodyHandlers.ofString());
@@ -57,7 +60,7 @@ final class HttpEndpointsTest {
   void healthAndReadinessIncludeRequestIdsAndMetricsAreExposed() throws Exception {
     int port = availablePort();
     try (HttpClient client = HttpClient.newHttpClient()) {
-      HttpServer server = Main.start(new Config(port));
+      HttpServer server = Main.start(new Config(port), null, AccessFixture.env(java.util.Map.of()));
       try {
         HttpResponse<String> health = get(client, port, "/health");
         assertEquals(200, health.statusCode());
@@ -85,6 +88,7 @@ final class HttpEndpointsTest {
     HttpRequest request =
         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
             .header("X-Request-ID", "test-123")
+            .header("Authorization", AccessFixture.guest())
             .GET()
             .build();
     return client.send(request, HttpResponse.BodyHandlers.ofString());

@@ -107,3 +107,7 @@ stops on unknown codes without silently converting historical amounts.
 
 Refresh the catalog with a new migration and update BookingCurrencies together.
 The integration suite checks the full set for agreement.
+
+## Booking access
+
+Install Identity’s public P-256 verification keys in `JWT_JWKS`. Booking creation, reads and cancellation require an ES256 guest bearer token. Use the subject UUID as userId. Mismatched ownership on creation returns 403. Unknown and inaccessible bookings both return 404. The database cancellation predicate checks both booking ID and customer. Availability remains public.

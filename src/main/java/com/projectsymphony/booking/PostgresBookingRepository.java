@@ -100,15 +100,16 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
     }
   }
 
-  PostgresIdempotencyStore.Result find(UUID id) throws SQLException {
+  PostgresIdempotencyStore.Result find(UUID id, UUID owner) throws SQLException {
     try (Connection connection = operations.dataSource().getConnection();
         PreparedStatement query =
             connection.prepareStatement(
                 """
             SELECT id::text, property_unit_id::text, customer_user_id::text, lower(status)
-            FROM bookings WHERE id = ?
+            FROM bookings WHERE id = ? AND customer_user_id = ?
             """)) {
       query.setObject(1, id);
+      query.setObject(2, owner);
       try (ResultSet rows = query.executeQuery()) {
         return rows.next()
             ? new PostgresIdempotencyStore.Result(
@@ -119,27 +120,29 @@ final class PostgresBookingRepository implements AutoCloseable, PaymentHandler {
     }
   }
 
-  PostgresIdempotencyStore.Result cancel(UUID id) throws SQLException {
-    var cancelled = tryCancel(id);
+  PostgresIdempotencyStore.Result cancel(UUID id, UUID owner) throws SQLException {
+    var cancelled = tryCancel(id, owner);
     if (cancelled != null) {
       return cancelled;
     }
-    return find(id).status() == 404
+    return find(id, owner).status() == 404
         ? new PostgresIdempotencyStore.Result(404, "{\"error\":\"booking_not_found\"}")
         : new PostgresIdempotencyStore.Result(409, "{\"error\":\"booking_not_transitionable\"}");
   }
 
-  private PostgresIdempotencyStore.@Nullable Result tryCancel(UUID id) throws SQLException {
+  private PostgresIdempotencyStore.@Nullable Result tryCancel(UUID id, UUID owner)
+      throws SQLException {
     try (Connection connection = operations.dataSource().getConnection();
         PreparedStatement update =
             connection.prepareStatement(
                 """
             UPDATE bookings SET status = 'CANCELLED',
                    updated_at = CASE WHEN status='CANCELLED' THEN updated_at ELSE clock_timestamp() END
-            WHERE id = ? AND status IN ('PENDING_PAYMENT', 'CONFIRMED', 'CANCELLED')
+            WHERE id = ? AND customer_user_id = ? AND status IN ('PENDING_PAYMENT', 'CONFIRMED', 'CANCELLED')
             RETURNING id::text, property_unit_id::text, customer_user_id::text, lower(status)
             """)) {
       update.setObject(1, id);
+      update.setObject(2, owner);
       try (ResultSet rows = update.executeQuery()) {
         return rows.next()
             ? new PostgresIdempotencyStore.Result(

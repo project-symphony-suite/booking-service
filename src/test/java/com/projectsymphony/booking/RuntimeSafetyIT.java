@@ -67,6 +67,7 @@ final class RuntimeSafetyIT {
         HttpRequest.newBuilder(URI.create(path))
             .timeout(java.time.Duration.ofSeconds(5))
             .header("X-Request-ID", "bad id")
+            .header("Authorization", AccessFixture.guest())
             .method(method, HttpRequest.BodyPublishers.ofString(body))
             .build();
     return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
@@ -77,6 +78,7 @@ final class RuntimeSafetyIT {
         HttpRequest.newBuilder(URI.create(path))
             .timeout(java.time.Duration.ofSeconds(5))
             .header("Idempotency-Key", UUID.randomUUID().toString())
+            .header("Authorization", AccessFixture.guest())
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
     return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
@@ -91,7 +93,7 @@ final class RuntimeSafetyIT {
     try (var repository =
             new PostgresBookingRepository(System.getenv("BOOKING_DATABASE_URL"), null);
         var client = HttpClient.newHttpClient()) {
-      var server = Main.start(new Config(port), repository);
+      var server = Main.start(new Config(port), repository, AccessFixture.env(java.util.Map.of()));
       String host = "http://127.0.0.1:" + port;
       String api = host + "/v1/bookings";
       String create = api + "";
@@ -148,11 +150,12 @@ final class RuntimeSafetyIT {
             "{\"listingId\":\""
                 + UUID.randomUUID()
                 + "\",\"userId\":\""
-                + UUID.randomUUID()
+                + AccessFixture.USER
                 + "\",\"checkIn\":\"2031-01-01\",\"checkOut\":\"2031-01-02\"}";
         var request =
             HttpRequest.newBuilder(URI.create(create))
                 .header("Idempotency-Key", UUID.randomUUID().toString())
+                .header("Authorization", AccessFixture.guest())
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         assertEquals(
