@@ -177,7 +177,7 @@ final class BookingSagaIT {
         "UPDATE bookings SET expires_at=now()-interval '1 second' WHERE id=?", payment.bookingId());
     store.apply(payment);
     verify("EXPIRED", "EXPIRED", 1, 2);
-    assertEquals(409, store.cancel(payment.bookingId()).status());
+    assertEquals(409, store.cancel(payment.bookingId(), user).status());
   }
 
   @Test
@@ -243,8 +243,8 @@ final class BookingSagaIT {
         assertEquals(5, attempts.get());
         assertTrue(records.iterator().next().value().contains(topic + ":0:2"));
         verify("CONFIRMED", "CONFIRMED", 0, 2);
-        assertEquals(200, store.cancel(payment.bookingId()).status());
-        assertEquals(200, store.cancel(payment.bookingId()).status());
+        assertEquals(200, store.cancel(payment.bookingId(), user).status());
+        assertEquals(200, store.cancel(payment.bookingId(), user).status());
         verify("CANCELLED", "RELEASED", 1, 3);
         assertEquals(
             "3",
@@ -277,9 +277,9 @@ final class BookingSagaIT {
             new PaymentOutcome(UUID.randomUUID(), id, payment, user, 1000, "INR", true))) {
       assertThrows(IllegalArgumentException.class, () -> store.apply(invalid));
     }
-    assertTrue(store.find(id).body().contains("pending_payment"));
-    assertEquals(200, store.cancel(id).status());
-    assertEquals(200, store.cancel(id).status());
+    assertTrue(store.find(id, user).body().contains("pending_payment"));
+    assertEquals(200, store.cancel(id, user).status());
+    assertEquals(200, store.cancel(id, user).status());
   }
 
   @Test
